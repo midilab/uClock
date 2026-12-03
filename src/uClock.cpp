@@ -126,6 +126,11 @@ static inline uint32_t clock_diff(uint32_t old_clock, uint32_t new_clock)
 
 uClockClass::uClockClass()
 {
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP32)
+    // the setters use ATOMIC(_mutex), and apps call them before init();
+    // create it before any of them can run, initTimer() keeps it if set
+    _mutex = xSemaphoreCreateMutex();
+#endif
     resetCounters();
 }
 

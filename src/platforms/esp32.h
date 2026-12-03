@@ -37,13 +37,18 @@ void clockTask(void *pvParameters)
 
 void initTimer(uint32_t init_clock)
 {
-    // initialize the mutex for shared resource access
-    _mutex = xSemaphoreCreateMutex();
+    // initialize the mutex for shared resource access, kept if the
+    // constructor already made it for the setters called before init()
+    if (_mutex == nullptr)
+        _mutex = xSemaphoreCreateMutex();
 
     // create the clockTask
     xTaskCreate(clockTask, "clockTask", CLOCK_STACK_SIZE, NULL, 1, &taskHandle);
 
-    _uclockTimer = timerBegin(init_clock);
+    // arduino-esp32 3.x timerBegin() takes a frequency in Hz and its alarm is
+    // counted in ticks at that frequency. 1 MHz makes the alarm value
+    // microseconds, which is what init_clock/setTimer() receive.
+    _uclockTimer = timerBegin(1000000);
 
     // attach to generic uclock ISR
     timerAttachInterrupt(_uclockTimer, &handlerISR);
