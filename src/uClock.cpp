@@ -733,6 +733,24 @@ void uClockClass::run()
     #endif
 }
 
+void uClockClass::run(uint32_t until_micros)
+{
+    #if defined(USE_UCLOCK_SOFTWARE_TIMER)
+        softwareTimerHandler(until_micros);
+    #else
+        (void)until_micros;
+    #endif
+}
+
+uint32_t uClockClass::getTickDueMicros()
+{
+    #if defined(USE_UCLOCK_SOFTWARE_TIMER)
+        return softwareTimerTickDueMicros();
+    #else
+        return micros();
+    #endif
+}
+
 void uClockClass::stepSeqTick()
 {
     for (uint8_t track=0; track < track_slots_size; track++) {

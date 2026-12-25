@@ -798,6 +798,98 @@ static void test_position_reset_validates_references_and_tracks_fractional_phase
     TEST_ASSERT_EQUAL_UINT32(101, clock.tick);
 }
 
+// ─── software timer ───────────────────────────────────────────────────────────
+// These drive the software timer (platforms/software.h) the way a host's loop() does, through
+// the global uClock, with a fixed tick interval so the expected times are easy to check.
+
+extern void softwareTimerHandler(uint32_t micros_time);
+extern void setTimer(uint32_t us_interval);
+
+#ifndef UCLOCK_SOFTWARE_MAX_CATCH_UP
+    #define UCLOCK_SOFTWARE_MAX_CATCH_UP 64     // software.h's default
+#endif
+
+static const uint32_t SW_INTERVAL = 1000;
+static std::vector<uint32_t> sw_due_times;
+
+static void record_sw_tick(uint32_t)
+{
+    sw_due_times.push_back(uClock.getTickDueMicros());
+}
+
+static void start_software_clock()
+{
+    sw_due_times.clear();
+    fake_micros = 0;
+    uClock.setOnOutputPPQN(record_sw_tick);
+    uClock.init();
+    setTimer(SW_INTERVAL);
+    uClock.clock_state = umodular::clock::uClockClass::STARTED;
+}
+
+// polled late every time (every 1.5 intervals): the ticks must still keep time
+static void test_software_timer_keeps_time_when_polled_late()
+{
+    start_software_clock();
+    for (fake_micros = 1500; fake_micros <= 60000; fake_micros += 1500)
+        softwareTimerHandler(fake_micros);
+
+    TEST_ASSERT_EQUAL_UINT32(60, sw_due_times.size());
+    for (size_t i = 0; i < sw_due_times.size(); i++)
+        TEST_ASSERT_EQUAL_UINT32((i + 1) * SW_INTERVAL, sw_due_times[i]);
+}
+
+// after a short gap, one call fires every tick that came due, each with its own due time
+static void test_software_timer_catches_up_after_a_gap()
+{
+    start_software_clock();
+    softwareTimerHandler(1000);
+    softwareTimerHandler(10500);
+
+    TEST_ASSERT_EQUAL_UINT32(10, sw_due_times.size());
+    TEST_ASSERT_EQUAL_UINT32(10000, sw_due_times.back());
+}
+
+// after a long stall (laptop asleep, tab in the background) it starts again from now, rather
+// than firing a huge burst of old ticks
+static void test_software_timer_resyncs_after_a_long_stall()
+{
+    start_software_clock();
+    softwareTimerHandler(1000);
+    softwareTimerHandler(10000000);
+
+    TEST_ASSERT_TRUE(sw_due_times.size() <= UCLOCK_SOFTWARE_MAX_CATCH_UP + 1);
+    const size_t before = sw_due_times.size();
+    softwareTimerHandler(10000000 + SW_INTERVAL);
+    TEST_ASSERT_EQUAL_UINT32(before + 1, sw_due_times.size());
+    TEST_ASSERT_EQUAL_UINT32(10000000 + SW_INTERVAL, sw_due_times.back());
+}
+
+// run(now + lookahead) works ticks out early, and says when each one is really due
+static void test_software_timer_looks_ahead()
+{
+    start_software_clock();
+    fake_micros = 5000;
+    uClock.run(fake_micros + 3000);
+
+    TEST_ASSERT_EQUAL_UINT32(8, sw_due_times.size());
+    TEST_ASSERT_EQUAL_UINT32(8000, sw_due_times.back());
+    TEST_ASSERT_TRUE(sw_due_times.back() > fake_micros);
+}
+
+// a tempo change applies from the next tick, without losing or repeating one
+static void test_software_timer_tempo_change_keeps_counting_from_the_last_tick()
+{
+    start_software_clock();
+    softwareTimerHandler(3000);
+    setTimer(2000);
+    softwareTimerHandler(9000);
+
+    TEST_ASSERT_EQUAL_UINT32(6, sw_due_times.size());
+    TEST_ASSERT_EQUAL_UINT32(5000, sw_due_times[3]);
+    TEST_ASSERT_EQUAL_UINT32(9000, sw_due_times[5]);
+}
+
 int main(int, char **)
 {
     UNITY_BEGIN();
@@ -828,6 +920,11 @@ int main(int, char **)
     RUN_TEST(test_shuffle_length_is_next_offset_minus_current_offset);
     RUN_TEST(test_shuffle_offset_wraps_at_template_size);
     RUN_TEST(test_live_shuffle_update_preserves_latched_step);
+    RUN_TEST(test_software_timer_keeps_time_when_polled_late);
+    RUN_TEST(test_software_timer_catches_up_after_a_gap);
+    RUN_TEST(test_software_timer_resyncs_after_a_long_stall);
+    RUN_TEST(test_software_timer_looks_ahead);
+    RUN_TEST(test_software_timer_tempo_change_keeps_counting_from_the_last_tick);
     RUN_TEST(test_trace_freezes_after_first_anomaly);
     return UNITY_END();
 }

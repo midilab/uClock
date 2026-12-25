@@ -187,6 +187,13 @@ class uClockClass {
 
         // for software timer implementation(fallback for no board support)
         void run();
+        // Software timer: fire the ticks due up to this time. Pass micros() plus a lookahead to
+        // work ticks out early, and use getTickDueMicros() to schedule their output.
+        void run(uint32_t until_micros);
+        // When the tick being handled was due, in micros(). With the software timer it can be a
+        // little before micros() (the loop was late) or after it (run() with a lookahead).
+        // Hardware timers fire on time, so there it is just micros().
+        uint32_t getTickDueMicros();
 
         // external timing control
         void setClockMode(ClockMode tempo_mode);
