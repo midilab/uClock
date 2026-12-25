@@ -890,6 +890,20 @@ static void test_software_timer_tempo_change_keeps_counting_from_the_last_tick()
     TEST_ASSERT_EQUAL_UINT32(9000, sw_due_times[5]);
 }
 
+// starting the clock a while after init() doesn't fire the ticks "due" in between
+static void test_software_timer_starts_counting_at_start()
+{
+    start_software_clock();
+    uClock.clock_state = umodular::clock::uClockClass::STOPPED;
+    fake_micros = 50000;
+    uClock.start();
+    softwareTimerHandler(50500);
+    TEST_ASSERT_EQUAL_UINT32(0, sw_due_times.size());
+    softwareTimerHandler(51000);
+    TEST_ASSERT_EQUAL_UINT32(1, sw_due_times.size());
+    TEST_ASSERT_EQUAL_UINT32(51000, sw_due_times[0]);
+}
+
 int main(int, char **)
 {
     UNITY_BEGIN();
@@ -925,6 +939,7 @@ int main(int, char **)
     RUN_TEST(test_software_timer_resyncs_after_a_long_stall);
     RUN_TEST(test_software_timer_looks_ahead);
     RUN_TEST(test_software_timer_tempo_change_keeps_counting_from_the_last_tick);
+    RUN_TEST(test_software_timer_starts_counting_at_start);
     RUN_TEST(test_trace_freezes_after_first_anomaly);
     return UNITY_END();
 }
