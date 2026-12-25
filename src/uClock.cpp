@@ -297,6 +297,9 @@ void uClockClass::start()
 {
     ATOMIC(resetCounters())
     start_timer = millis();
+#if defined(USE_UCLOCK_SOFTWARE_TIMER)
+    softwareTimerRestart(micros());
+#endif
 
     if (clock_mode == INTERNAL_CLOCK) {
         ATOMIC(clock_state = STARTED)

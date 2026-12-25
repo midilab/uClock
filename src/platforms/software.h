@@ -47,6 +47,13 @@ void softwareTimerHandler(uint32_t micros_time) {
     }
 }
 
+// Start counting from this time: uClock.start() calls it, so ticks that came due before the
+// clock started (while the host was still setting up, say) don't all fire at once.
+void softwareTimerRestart(uint32_t micros_time) {
+    uclock_last_time_ticked = micros_time;
+    uclock_tick_due_us = micros_time;
+}
+
 uint32_t softwareTimerTickDueMicros() {
     return uclock_tick_due_us;
 }
