@@ -80,7 +80,17 @@ pio ci --lib . --board uno examples/MidiClock
 | STM32 Blue Pill | `--board bluepill_f103c8 examples/STM32UartMasterMidiClock` |
 | Seeed XIAO M0 | `--board seeed_xiao examples/GenericMasterOrExternalSync` |
 
-On Raspberry Pico uClock needs the [Arduino-Pico core](https://github.com/earlephilhower/arduino-pico), it doesn't compile with the one that PlatformIO uses by default (Mbed).
+Raspberry Pico needs the [Arduino-Pico core](https://github.com/earlephilhower/arduino-pico), uClock doesn't compile with the one that PlatformIO uses by default (Mbed):
+
+```sh
+pio ci --lib . --board pico \
+    --project-option "platform=https://github.com/maxgerhardt/platform-raspberrypi.git" \
+    --project-option "board_build.core=earlephilhower" \
+    --project-option "platform_packages=framework-arduinopico@https://github.com/earlephilhower/arduino-pico/releases/download/6.5.0/rp2040-6.5.0.zip" \
+    examples/GenericMasterOrExternalSync
+```
+
+On your own project, put these options on `platformio.ini`.
 
 `pio boards` lists the names of all the others. If the example needs more libraries, add them:
 
