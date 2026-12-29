@@ -195,8 +195,8 @@ void uClockClass::init()
     calculateReferencedata();
     // initialize hardware timer
     uClockInitTimer();
-    // first interval calculus
-    setTempo(tempo);
+    // first interval calculus, setTempo() does nothing on external clock mode
+    uClockSetTimerTempo(tempo);
 }
 
 void uClockClass::handleInternalClock()
@@ -497,6 +497,14 @@ void uClockClass::acceptExternalInterval(uint32_t interval)
 // step_counter and callback ticks hold the next one to fire
 void uClockClass::alignCounters(uint32_t output_tick)
 {
+    alignClock(output_tick);
+    for (uint8_t track = 0; step_seq_hook && track < track_slots_size; track++)
+        tracks[track].step_counter = (output_tick + mod_step_ref - 1) / mod_step_ref;
+}
+
+// the same, but the next step to play doesn't change
+void uClockClass::alignClock(uint32_t output_tick)
+{
     tick = output_tick;
     mod_clock_counter = output_tick % mod_clock_ref;
     int_clock_tick = (output_tick + mod_clock_ref - 1) / mod_clock_ref;
@@ -506,7 +514,6 @@ void uClockClass::alignCounters(uint32_t output_tick)
     }
     for (uint8_t track = 0; step_seq_hook && track < track_slots_size; track++) {
         tracks[track].mod_step_counter = output_tick % mod_step_ref;
-        tracks[track].step_counter = (output_tick + mod_step_ref - 1) / mod_step_ref;
         tracks[track].shuffle.current_shff_valid = false;
     }
 }
@@ -820,24 +827,37 @@ void uClockClass::setClockMode(ClockMode tempo_mode)
 {
     ATOMIC(
         if (tempo_mode == EXTERNAL_CLOCK && clock_mode != EXTERNAL_CLOCK) {
-            ext_clock_us = 0;
-            ext_clock_timestamp = 0;
-            ext_clock_timestamp_valid = false;
-            ext_interval = 0;
-            last_accepted_external_interval = 0;
+            resetExternalClock();
             external_ticks_remaining = 0;
-            external_clock_stalled = false;
-            ext_interval_idx = 0;
-            if (ext_average_hook && ext_interval_buffer != nullptr) {
-                for (uint8_t i = 0; i < ext_interval_buffer_size; i++)
-                    ext_interval_buffer[i] = 0;
-            }
         }
         clock_mode = tempo_mode;
-        // trying to set external clock while playing?
-        if (clock_mode == EXTERNAL_CLOCK && clock_state == STARTED)
-            clock_state = STARTING;
+        if (clock_mode == EXTERNAL_CLOCK) {
+            // trying to set external clock while playing?
+            if (clock_state == STARTED)
+                clock_state = STARTING;
+        } else {
+            // it was waiting for the external clock, nothing to wait for anymore
+            if (clock_state == STARTING || clock_state == SYNCING)
+                clock_state = STARTED;
+            tick_on_pulse = false;
+        }
     )
+}
+
+// forget the pulses received so far, their intervals and tempo reads
+void uClockClass::resetExternalClock()
+{
+    ext_clock_us = 0;
+    ext_clock_timestamp = 0;
+    ext_clock_timestamp_valid = false;
+    ext_interval = 0;
+    last_accepted_external_interval = 0;
+    external_clock_stalled = false;
+    external_gap = false;
+    phase_locked_tick = 0;
+    ext_interval_idx = 0;
+    for (uint8_t i = 0; ext_average_hook && i < ext_interval_buffer_size; i++)
+        ext_interval_buffer[i] = 0;
 }
 
 uClockClass::ClockMode uClockClass::getClockMode()
@@ -1104,6 +1124,14 @@ void uClockClass::calculateReferencedata()
         sync_callbacks[i].sync_ref = output_ppqn / sync_callbacks[i].resolution;
 }
 
+// position of a tick at another resolution, rounded up: the next tick to play is never one
+// that was already played. Quarters and remainder apart, so it fits 32 bits
+static uint32_t convert_tick(uint32_t tick, uint16_t from_ppqn, uint16_t to_ppqn)
+{
+    return tick / from_ppqn * to_ppqn +
+        (tick % from_ppqn * to_ppqn + from_ppqn - 1) / from_ppqn;
+}
+
 void uClockClass::setOutputPPQN(PPQNResolution resolution)
 {
     // dont allow PPQN lower than PPQN_4 for output clock (to avoid problems with mod_step_ref)
@@ -1114,44 +1142,73 @@ void uClockClass::setOutputPPQN(PPQNResolution resolution)
     if (resolution < input_ppqn)
         return;
 
+    // all the sync outputs already set have to be played from it
+    for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++) {
+        if (resolution % sync_callbacks[i].resolution != 0)
+            return;
+    }
+
+    float bpm = 0;
     ATOMIC(
-        // quarters and remainder apart, so it fits 32 bits
-        uint32_t position = tick / output_ppqn * resolution +
-            tick % output_ppqn * resolution / output_ppqn;
+        uint32_t position = convert_tick(tick, output_ppqn, resolution);
+        // the ticks still allowed by the last pulse end at the same place
+        if (strict_tick_hook)
+            external_ticks_remaining = convert_tick(tick + external_ticks_remaining,
+                output_ppqn, resolution) - position;
         output_ppqn = resolution;
         calculateReferencedata();
         if (position > 0)
-            alignCounters(position);
+            alignClock(position);
+        bpm = tempo;
+        if (strict_tick_hook) {
+            strict_timer_us = 0;
+            if (strict_interval_us > 0)
+                strict_interval_us = bpmToMicroSeconds(bpm);
+        }
     )
+    // same tempo, but the ticks have another size now
+    uClockSetTimerTempo(bpm);
 }
 
 void uClockClass::setInputPPQN(PPQNResolution resolution)
 {
-    // dont allow input_ppqn greater than output_ppqn
-    if (resolution > output_ppqn)
+    // dont allow input_ppqn greater than output_ppqn, or one that doesn't divide it
+    if (output_ppqn % resolution != 0)
         return;
 
     ATOMIC(
+        bool changed = resolution != input_ppqn;
         input_ppqn = resolution;
         calculateReferencedata();
+        if (changed) {
+            // intervals and pulses received until now were at the old resolution
+            resetExternalClock();
+            if (tick > 0) {
+                mod_clock_counter = tick % mod_clock_ref;
+                int_clock_tick = (tick + mod_clock_ref - 1) / mod_clock_ref;
+                ext_clock_tick = int_clock_tick;
+            }
+        }
     )
 }
 
 void uClockClass::setOnSync(PPQNResolution resolution, void (*callback)(uint32_t tick)) {
-    if (resolution > output_ppqn || callback == nullptr)
+    // it has to divide the output resolution to be played right
+    if (callback == nullptr || output_ppqn % resolution != 0)
         return;
 
     SyncCallback * new_sync_callbacks = new SyncCallback[sync_callback_size + 1];
-    for (uint8_t i = 0; i < sync_callback_size; i++)
-        new_sync_callbacks[i] = sync_callbacks[i];
+    uint16_t sync_ref = output_ppqn / resolution;
     new_sync_callbacks[sync_callback_size].callback = callback;
     new_sync_callbacks[sync_callback_size].resolution = resolution;
-    uint16_t sync_ref = output_ppqn / resolution;
     new_sync_callbacks[sync_callback_size].sync_ref = sync_ref;
 
-    // swap under the lock, the timer may already be running
+    // copy and swap under the lock: the timer may already be running, and a tick in between
+    // would be lost for the outputs already set
     SyncCallback * old_sync_callbacks = sync_callbacks;
     ATOMIC(
+        for (uint8_t i = 0; i < sync_callback_size; i++)
+            new_sync_callbacks[i] = sync_callbacks[i];
         new_sync_callbacks[sync_callback_size].mod_counter = tick % sync_ref;
         new_sync_callbacks[sync_callback_size].tick = (tick + sync_ref - 1) / sync_ref;
         sync_callbacks = new_sync_callbacks;
@@ -1360,16 +1417,9 @@ void uClockClass::resetCounters()
     mod_clock_counter = 0;
     int_clock_tick = 0;
     ext_clock_tick = 0;
-    ext_clock_us = 0;
-    ext_clock_timestamp = 0;
-    ext_clock_timestamp_valid = false;
-    ext_interval = 0;
+    resetExternalClock();
     external_ticks_remaining = 0;
-    external_clock_stalled = false;
-    external_gap = false;
-    phase_locked_tick = 0;
     tick_on_pulse = false;
-    last_accepted_external_interval = 0;
     last_internal_tick_us = 0;
     if (strict_tick_hook) {
         strict_interval_us = 0;
@@ -1384,7 +1434,6 @@ void uClockClass::resetCounters()
         internal_phase_slew_ticks_remaining = 0;
         internal_phase_timer_adjusted = false;
     }
-    //ext_interval_idx = 0;
 
     // sync output counters
     for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++) {
@@ -1398,10 +1447,6 @@ void uClockClass::resetCounters()
         tracks[track].mod_step_counter = 0;
         tracks[track].shuffle.current_shff_valid = false;
     }
-
-    // external bpm read buffer
-    for (uint8_t i=0; ext_average_hook && i < ext_interval_buffer_size; i++)
-       ext_interval_buffer[i] = 0;
 }
 
 #ifdef UCLOCK_ENABLE_TRACE
@@ -1556,17 +1601,23 @@ bool uClockClass::isExternalClockStalled()
 
 uint16_t uClockClass::getExternalTicksRemaining()
 {
-    return external_ticks_remaining;
+    uint16_t remaining = 0;
+    ATOMIC(remaining = external_ticks_remaining)
+    return remaining;
 }
 
 uint32_t uClockClass::getLastAcceptedExternalInterval()
 {
-    return last_accepted_external_interval;
+    uint32_t interval = 0;
+    ATOMIC(interval = last_accepted_external_interval)
+    return interval;
 }
 
 uint32_t uClockClass::getExternalClockPulseAge()
 {
-    return ext_clock_us == 0 ? 0 : clock_diff(ext_clock_us, micros());
+    uint32_t last_pulse_us = 0;
+    ATOMIC(last_pulse_us = ext_clock_us)
+    return last_pulse_us == 0 ? 0 : clock_diff(last_pulse_us, micros());
 }
 
 } } // end namespace umodular::clock

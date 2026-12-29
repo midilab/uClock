@@ -418,7 +418,9 @@ class uClockClass {
         void phaseSlewTick();
         uint32_t averageExternalInterval();
         void acceptExternalInterval(uint32_t interval);
+        void resetExternalClock();
         void alignCounters(uint32_t output_tick);
+        void alignClock(uint32_t output_tick);
         void runTickOnPulse();
         bool external_gap = false;
         volatile bool tick_on_pulse = false;
