@@ -958,7 +958,7 @@ build_flags =
     -DUCLOCK_TRACE_BUFFER_SIZE=128
 ```
 
-Each event takes around 36 bytes, and the default buffer has 8192 events, so set a size that fits on your board.
+Each event takes around 36 bytes, and the default buffer has 1024 events (36 KB), so set a size that fits on your board. A board that can't allocate the buffer only counts the events as dropped.
 
 ```cpp
 #ifdef UCLOCK_ENABLE_TRACE

@@ -59,7 +59,9 @@ namespace umodular { namespace clock {
 
 #ifdef UCLOCK_ENABLE_TRACE
     #ifndef UCLOCK_TRACE_BUFFER_SIZE
-        #define UCLOCK_TRACE_BUFFER_SIZE 8192
+        // 36 bytes per event. A board that can't allocate the buffer gets
+        // tracing disabled, see traceEvent()
+        #define UCLOCK_TRACE_BUFFER_SIZE 1024
     #endif
 #endif
 

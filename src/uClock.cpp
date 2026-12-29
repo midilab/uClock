@@ -1457,7 +1457,8 @@ void uClockClass::resetCounters()
                                 uint16_t step_phase, int8_t shuffle_value,
                                 int16_t shuffle_target, int32_t value)
     {
-        if (trace_frozen) {
+        // a buffer the board could not allocate, or a frozen trace, only counts drops
+        if (trace_events == nullptr || trace_frozen) {
             ++trace_dropped;
             return;
         }
