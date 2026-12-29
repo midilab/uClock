@@ -22,5 +22,20 @@ void initTimer(uint32_t init_clock)
 
 void setTimer(uint32_t us_interval)
 {
-    TimerTcc0.setPeriod(us_interval);
+    // not running yet
+    if (!TCC0->CTRLA.bit.ENABLE) {
+        TimerTcc0.setPeriod(us_interval);
+        return;
+    }
+
+    // the prescaler can't change while running, the slowest tick is 349ms
+    uint32_t cycles = us_interval * (CPU_HZ / 1000000);
+    if (cycles > RESOLUTION)
+        cycles = RESOLUTION;
+
+    // use the period buffer: the running tick ends as it is, the next one takes the
+    // new interval. setPeriod() changes the running tick, and if it is already past the
+    // new period the timer has to count all its 24 bits before the next one
+    TCC0->PERB.reg = cycles;
+    while (TCC0->SYNCBUSY.bit.PERB);
 }
