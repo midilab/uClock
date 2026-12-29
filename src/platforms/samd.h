@@ -12,30 +12,32 @@
 // forward declaration of ISR
 void uClockHandler();
 
+// interval waiting for the next tick
+static volatile uint32_t next_interval = 0;
+
+void uClockTimerISR()
+{
+    // the counter has just restarted, the only safe time to change its period: if it is
+    // already past the new period, it has to count all its 24 bits before the next tick.
+    // PERB register doesn't help, it is not buffered at the timer mode TimerTcc0 uses
+    uint32_t interval = next_interval;
+    if (interval > 0) {
+        next_interval = 0;
+        TimerTcc0.setPeriod(interval);
+    }
+    uClockHandler();
+}
+
 void initTimer(uint32_t init_clock)
 {
     TimerTcc0.initialize(init_clock);
 
     // attach to generic uclock ISR
-    TimerTcc0.attachInterrupt(uClockHandler);
+    TimerTcc0.attachInterrupt(uClockTimerISR);
 }
 
 void setTimer(uint32_t us_interval)
 {
-    // not running yet
-    if (!TCC0->CTRLA.bit.ENABLE) {
-        TimerTcc0.setPeriod(us_interval);
-        return;
-    }
-
-    // the prescaler can't change while running, the slowest tick is 349ms
-    uint32_t cycles = us_interval * (CPU_HZ / 1000000);
-    if (cycles > RESOLUTION)
-        cycles = RESOLUTION;
-
-    // use the period buffer: the running tick ends as it is, the next one takes the
-    // new interval. setPeriod() changes the running tick, and if it is already past the
-    // new period the timer has to count all its 24 bits before the next one
-    TCC0->PERB.reg = cycles;
-    while (TCC0->SYNCBUSY.bit.PERB);
+    // the prescaler can't change while running, 24 bits at 48MHz is the slowest tick
+    next_interval = us_interval < 349525 ? us_interval : 349525;
 }
