@@ -143,18 +143,17 @@ class uClockClass {
         // shift: ROADMAP
         // direction: ROADMAP
         // keep API compatibility for setOnStep global track
+        // a re-registration only swaps the callback: the tracks are allocated once and forever
         void setOnStep(void (*callback)(uint32_t step)) {
-            if (tracks == nullptr) {
-                onStepGlobalCallback = callback;
+            onStepGlobalCallback = callback;
+            if (tracks == nullptr)
                 initTracks(1);
-            }
         }
         // extended stepSeq multitrack support for setOnStep
         void setOnStep(void (*callback)(uint32_t step, uint8_t track), uint8_t track_number) {
-            if (tracks == nullptr) {
-                onStepMultiCallback = callback;
+            onStepMultiCallback = callback;
+            if (tracks == nullptr)
                 initTracks(track_number);
-            }
         }
 
         void init();

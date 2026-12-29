@@ -52,7 +52,7 @@ With PlatformIO already installed it is just `pio test -e native`. It needs `gcc
 Expected result:
 
 ```text
-================= 71 test cases: 71 succeeded =================
+================= 72 test cases: 72 succeeded =================
 ```
 
 The note about the software timer is normal, the tests use it. To add a test, write a function on `native/test_uclock.cpp` and add it to the `RUN_TEST()` list at the end of the file.

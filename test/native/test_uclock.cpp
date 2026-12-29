@@ -39,6 +39,12 @@ static void record_step(uint32_t step)
     shuffle_lengths.push_back(callback_clock->getShuffleLength());
 }
 
+static uint32_t replaced_step_count = 0;
+static void record_step_replaced(uint32_t)
+{
+    ++replaced_step_count;
+}
+
 static void record_sync_24(uint32_t tick)
 {
     sync_24_ticks.push_back(tick);
@@ -96,6 +102,7 @@ void setUp()
     sync_4_count = 0;
     request_reentrant_tick = false;
     callback_order.clear();
+    replaced_step_count = 0;
 }
 
 void tearDown()
@@ -1372,6 +1379,20 @@ static void test_step_callback_can_be_set_while_playing()
     TEST_ASSERT_EQUAL_UINT32_ARRAY(expected_ticks, fired_ticks.data(), 4);
 }
 
+// a second registration swaps the callback, the tracks stay as they are
+static void test_step_callback_can_be_replaced()
+{
+    umodular::clock::uClockClass clock;
+    callback_clock = &clock;
+    clock.setOnStep(record_step);
+    clock.setOnStep(record_step_replaced);
+    clock.init();
+    clock.start();
+    run_until_tick(clock, 48);
+    TEST_ASSERT_EQUAL_UINT32(2, replaced_step_count);
+    TEST_ASSERT_EQUAL_UINT32(0, fired_steps.size());
+}
+
 static void test_changing_output_ppqn_keeps_tempo_and_never_repeats_a_step()
 {
     using Clock = umodular::clock::uClockClass;
@@ -1857,6 +1878,7 @@ int main(int, char **)
     RUN_TEST(test_shuffle_template_does_not_depend_on_the_setup_order);
     RUN_TEST(test_shuffle_length_fits_high_resolutions);
     RUN_TEST(test_step_callback_can_be_set_while_playing);
+    RUN_TEST(test_step_callback_can_be_replaced);
     RUN_TEST(test_software_timer_keeps_time_when_polled_late);
     RUN_TEST(test_software_timer_catches_up_after_a_gap);
     RUN_TEST(test_software_timer_resyncs_after_a_long_stall);
