@@ -40,6 +40,56 @@ lib_deps =
 ```
 3. Build a project, PlatformIO will automatically install dependencies.
 
+#### From the terminal
+
+You don't need an editor plugin to use PlatformIO. If you don't have the `pio` command, [install it](https://docs.platformio.org/en/latest/core/installation/index.html) with your package manager, or with Python:
+
+```sh
+python3 -m venv ~/.platformio-venv
+~/.platformio-venv/bin/pip install platformio
+export PATH="$HOME/.platformio-venv/bin:$PATH"
+```
+
+Create a project with uClock, here for an Arduino Uno:
+
+```sh
+mkdir my_clock && cd my_clock
+pio project init --board uno --project-option "lib_deps=midilab/uClock@^2.4.0"
+```
+
+Write your code on `src/main.cpp`. It is the same of an Arduino sketch, with `#include <Arduino.h>` on the first line. Then compile it, and send it to the board:
+
+```sh
+pio run
+pio run --target upload
+```
+
+To use the version in development instead of the last release, set `lib_deps=https://github.com/midilab/uClock.git#develop`.
+
+You can also compile any of the examples, without creating a project:
+
+```sh
+git clone https://github.com/midilab/uClock.git && cd uClock
+pio ci --lib . --board uno examples/MidiClock
+```
+
+| Board | Options |
+|-------|---------|
+| Arduino Uno | `--board uno examples/MidiClock` |
+| Teensy 4.1 | `--board teensy41 --project-option "build_flags=-DUSB_MIDI_SERIAL" examples/TeensyUsbMasterMidiClock` |
+| STM32 Blue Pill | `--board bluepill_f103c8 examples/STM32UartMasterMidiClock` |
+| Seeed XIAO M0 | `--board seeed_xiao examples/GenericMasterOrExternalSync` |
+
+On Raspberry Pico uClock needs the [Arduino-Pico core](https://github.com/earlephilhower/arduino-pico), it doesn't compile with the one that PlatformIO uses by default (Mbed).
+
+`pio boards` lists the names of all the others. If the example needs more libraries, add them:
+
+```sh
+pio ci --lib . --board uno \
+    --project-option "lib_deps=fortyseveneffects/MIDI Library, olikraus/U8g2" \
+    examples/AVRUartSlaveMidiClockMonitor
+```
+
 ### Arduino IDE
 1. Open your Arduino IDE
 2. Select the Library Manager Tab on left side

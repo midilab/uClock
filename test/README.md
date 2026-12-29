@@ -34,7 +34,7 @@ The times don't count the setup. The emulators were tested on Linux.
 
 The real uClock code running on your computer, with a time controlled by the tests: internal clock, external sync, strict mode, shuffle, sync outputs, changes while playing, software timer and trace.
 
-If you don't have PlatformIO, install it only for this folder:
+If you don't have [PlatformIO](https://docs.platformio.org/en/latest/core/installation/index.html), install it only for this folder:
 
 ```sh
 python3 -m venv .venv
