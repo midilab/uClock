@@ -346,6 +346,8 @@ void loop() {
 
 **Available Sync Resolutions**: any Clock Resolution (PPQN) that divides `setOutputPPQN()` evenly. At 96 PPQN output that is all of them up to 96. At 960, all but 384. The ones that can't be played right are ignored, so call `setOutputPPQN()` before `setOnSync()`.
 
+**ESP32**: call `setOnSync()` before `start()`. The clock runs on its own task there, and could read the sync outputs while they are changing.
+
 ### Step Sequencer Extension
 
 uClock includes a built-in extension specifically designed for creating step sequencers for synthesizers and drum machines. The extension provides multi-track support with independent per-track control, making it ideal for building complete rhythm machines and melodic sequencers.

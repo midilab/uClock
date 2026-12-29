@@ -117,6 +117,8 @@ class uClockClass {
         }
 
         // multiple output sync clock signatures callback register
+        // on ESP32 call it before start(): the clock runs on its own task there,
+        // and could read the sync outputs while they are changing
         void setOnSync(PPQNResolution resolution, void (*callback)(uint32_t tick));
 
         void setOnClockStart(void (*callback)()) {
