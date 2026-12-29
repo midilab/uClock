@@ -8,10 +8,13 @@ hw_timer_t * _uclockTimer = NULL;
 // FreeRTOS main clock task size in bytes
 #define CLOCK_STACK_SIZE    5*1024 // adjust for your needs, a sequencer with heavy serial handling should be large in size
 TaskHandle_t taskHandle;
+// run a tick now, in clockTask: callbacks stay out of the caller's lock
+#define UCLOCK_HAS_PLATFORM_TICK_NOW
+static inline void uclockPlatformTickNow() { if (taskHandle) xTaskNotifyGive(taskHandle); }
 // mutex to protect the shared resource
 SemaphoreHandle_t _mutex;
 // mutex control for task
-#define ATOMIC(X) xSemaphoreTake(_mutex, portMAX_DELAY); X; xSemaphoreGive(_mutex);
+#define ATOMIC(X) { xSemaphoreTake(_mutex, portMAX_DELAY); X; xSemaphoreGive(_mutex); }
 
 // forward declaration of uClockHandler
 void uClockHandler();
@@ -59,5 +62,8 @@ void initTimer(uint32_t init_clock)
 
 void setTimer(uint32_t us_interval)
 {
-    timerAlarm(_uclockTimer, us_interval, true, 0); 
+    timerAlarm(_uclockTimer, us_interval, true, 0);
+    // already past the new alarm? don't rely on the hardware to notice: fire it now
+    if (timerRead(_uclockTimer) >= us_interval)
+        timerWrite(_uclockTimer, us_interval - 1);
 }

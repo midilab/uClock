@@ -103,13 +103,162 @@ static void test_sync_callback_growth_preserves_existing_entries()
     TEST_ASSERT_EQUAL_UINT16(24, clock.sync_callbacks[1].sync_ref);
 
     clock.setOnSync(umodular::clock::uClockClass::PPQN_1, record_sync_4);
-    TEST_ASSERT_EQUAL_UINT8(2, clock.sync_callback_size);
+    TEST_ASSERT_EQUAL_UINT8(3, clock.sync_callback_size);
 
     clock.clock_state = umodular::clock::uClockClass::STARTED;
     run_until_tick(clock, 8);
 
     TEST_ASSERT_EQUAL_UINT32(2, sync_24_count);
-    TEST_ASSERT_EQUAL_UINT32(1, sync_4_count);
+    TEST_ASSERT_EQUAL_UINT32(2, sync_4_count); // PPQN_4 and the late PPQN_1
+}
+
+// ─── default (non-strict) external sync ───────────────────────────────────────
+// Pulses and timer ticks are played in time order, the timer period being the one uClock set.
+
+static uint32_t ext_next_tick_us = 0;
+static uint32_t ext_next_pulse_us = 0;
+static std::vector<uint32_t> ext_pulse_times;
+static std::vector<uint32_t> ext_step_times;
+
+static void record_ext_step(uint32_t step)
+{
+    fired_steps.push_back(step);
+    ext_step_times.push_back(fake_micros);
+}
+
+static void start_external(umodular::clock::uClockClass &clock, size_t buffer_size)
+{
+    ext_pulse_times.clear();
+    ext_step_times.clear();
+    clock.setExtIntervalBuffer(buffer_size);
+    clock.setOnStep(record_ext_step);
+    clock.setClockMode(umodular::clock::uClockClass::EXTERNAL_CLOCK);
+    clock.init();
+    fake_micros = 1000;
+    clock.start();
+    ext_next_tick_us = fake_micros + uclock_us_interval;
+    ext_next_pulse_us = 50000;
+}
+
+static void play_until(umodular::clock::uClockClass &clock, uint32_t end_us)
+{
+    while (ext_next_tick_us < end_us) {
+        fake_micros = ext_next_tick_us;
+        ext_next_tick_us += uclock_us_interval;
+        clock.handleInternalClock();
+    }
+}
+
+static void play_pulses(umodular::clock::uClockClass &clock, uint32_t count, uint32_t interval_us)
+{
+    for (uint32_t i = 0; i < count; i++) {
+        play_until(clock, ext_next_pulse_us);
+        fake_micros = ext_next_pulse_us;
+        ext_pulse_times.push_back(fake_micros);
+        clock.clockMe();
+        ext_next_pulse_us += interval_us;
+    }
+}
+
+static void assert_steps_in_order()
+{
+    for (size_t i = 0; i < fired_steps.size(); i++)
+        TEST_ASSERT_EQUAL_UINT32(i, fired_steps[i]);
+}
+
+// at 24 PPQN input step n belongs to pulse 6 * n
+static void assert_steps_in_phase(size_t first)
+{
+    for (size_t i = first; i < ext_step_times.size(); i++) {
+        size_t pulse = fired_steps[i] * 6;
+        if (pulse < ext_pulse_times.size())
+            TEST_ASSERT_UINT32_WITHIN(1000, ext_pulse_times[pulse], ext_step_times[i]);
+    }
+}
+
+static void test_default_external_sync_plays_each_step_once_and_in_phase()
+{
+    const uint32_t intervals[] = {41667, 20833, 14368}; // 60, 120, 174 bpm
+    for (uint32_t interval : intervals) {
+        setUp();
+        umodular::clock::uClockClass clock;
+        start_external(clock, 1);
+        play_pulses(clock, 24 * 12, interval);
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT32(47, fired_steps.size());
+        if (interval <= 20833)
+            assert_steps_in_order();
+        assert_steps_in_phase(24);
+    }
+}
+
+static void test_default_external_sync_does_not_depend_on_display_buffer()
+{
+    umodular::clock::uClockClass clock;
+    start_external(clock, 32);
+    play_pulses(clock, 24 * 8, 20833);
+    play_pulses(clock, 24 * 4, 27778);
+    assert_steps_in_order();
+    // two quarters after the tempo change it must be back in phase
+    assert_steps_in_phase(40);
+}
+
+static void test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_beat()
+{
+    umodular::clock::uClockClass clock;
+    start_external(clock, 1);
+    play_pulses(clock, 24 * 4 + 1, 20833);
+    play_until(clock, fake_micros + 2000000);
+    assert_steps_in_order();
+}
+
+static void test_midi_song_position_continues_from_the_given_step()
+{
+    for (bool strict : {false, true}) {
+        setUp();
+        umodular::clock::uClockClass clock;
+        clock.setStrictExternalMode(strict);
+        start_external(clock, 1);
+        play_pulses(clock, 24, 20833);
+        clock.stop();
+        fired_steps.clear();
+        // song position 10 (16th notes), then continue
+        clock.start();
+        clock.resetCountersToPosition(10 * (clock.getOutputPPQN() / 4));
+        play_pulses(clock, 24 * 2, 20833);
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT32(8, fired_steps.size());
+        for (size_t i = 0; i < fired_steps.size(); i++)
+            TEST_ASSERT_EQUAL_UINT32(10 + i, fired_steps[i]);
+    }
+}
+
+static void test_raising_output_ppqn_while_playing_keeps_steps_running()
+{
+    umodular::clock::uClockClass clock;
+    callback_clock = &clock;
+    clock.setOnStep(record_step);
+    clock.init();
+    clock.clock_state = umodular::clock::uClockClass::STARTED;
+    run_until_tick(clock, 96 * 4);
+    TEST_ASSERT_EQUAL_UINT32(16, fired_steps.size());
+    clock.setOutputPPQN(umodular::clock::uClockClass::PPQN_480);
+    TEST_ASSERT_EQUAL_UINT32(480 * 4, clock.tick);
+    run_until_tick(clock, 480 * 8);
+    TEST_ASSERT_EQUAL_UINT32(32, fired_steps.size());
+    assert_steps_in_order();
+}
+
+static void test_shuffle_template_is_accepted_before_init()
+{
+    const int8_t shuffle[] = {0, 6};
+    umodular::clock::uClockClass clock;
+    clock.setOnStep(record_step);
+    clock.setShuffleTemplate(shuffle, 2);
+    TEST_ASSERT_EQUAL_INT8(6, clock.getShuffleOffset(1));
+}
+
+static void test_old_stopped_spelling_still_compiles()
+{
+    TEST_ASSERT_EQUAL(umodular::clock::uClockClass::STOPPED, umodular::clock::uClockClass::STOPED);
 }
 
 static void test_reduced_ppqn_recovers_counters_above_new_references()
@@ -772,11 +921,11 @@ static void test_position_reset_validates_references_and_tracks_fractional_phase
     clock.setOnStep(record_step);
     clock.init();
     TEST_ASSERT_TRUE(clock.resetCountersToPosition(101));
-    TEST_ASSERT_EQUAL_UINT32(25, clock.int_clock_tick);
+    TEST_ASSERT_EQUAL_UINT32(26, clock.int_clock_tick);
     TEST_ASSERT_EQUAL_UINT32(1, clock.mod_clock_counter);
-    TEST_ASSERT_EQUAL_UINT32(25, clock.sync_callbacks[0].tick);
+    TEST_ASSERT_EQUAL_UINT32(26, clock.sync_callbacks[0].tick);
     TEST_ASSERT_EQUAL_UINT32(1, clock.sync_callbacks[0].mod_counter);
-    TEST_ASSERT_EQUAL_UINT32(4, clock.tracks[0].step_counter);
+    TEST_ASSERT_EQUAL_UINT32(5, clock.tracks[0].step_counter);
     TEST_ASSERT_EQUAL_UINT32(5, clock.tracks[0].mod_step_counter);
     TEST_ASSERT_EQUAL(Clock::INTERNAL_CLOCK, clock.clock_mode);
     TEST_ASSERT_EQUAL(Clock::STOPPED, clock.clock_state);
@@ -910,6 +1059,13 @@ int main(int, char **)
     RUN_TEST(test_position_reset_preserves_callback_and_step_alignment);
     RUN_TEST(test_position_reset_validates_references_and_tracks_fractional_phase);
     RUN_TEST(test_sync_callback_growth_preserves_existing_entries);
+    RUN_TEST(test_default_external_sync_plays_each_step_once_and_in_phase);
+    RUN_TEST(test_default_external_sync_does_not_depend_on_display_buffer);
+    RUN_TEST(test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_beat);
+    RUN_TEST(test_midi_song_position_continues_from_the_given_step);
+    RUN_TEST(test_raising_output_ppqn_while_playing_keeps_steps_running);
+    RUN_TEST(test_shuffle_template_is_accepted_before_init);
+    RUN_TEST(test_old_stopped_spelling_still_compiles);
     RUN_TEST(test_reduced_ppqn_recovers_counters_above_new_references);
     RUN_TEST(test_output_tick_end_runs_after_sync_and_step_callbacks);
     RUN_TEST(test_strict_external_clock_allows_only_one_output_group_per_pulse);

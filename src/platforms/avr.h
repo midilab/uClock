@@ -1,6 +1,7 @@
 #include <Arduino.h>
 
-#define ATOMIC(X) noInterrupts(); X; interrupts();
+// restores the previous state, so it can be nested or used inside an ISR
+#define ATOMIC(X) { uint8_t _uclock_sreg = SREG; cli(); X; SREG = _uclock_sreg; }
 
 // want a different avr clock support?
 // TODO: we should do this using macro guards for avrs different clocks freqeuncy setup at compile time

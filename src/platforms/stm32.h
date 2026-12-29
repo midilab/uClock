@@ -13,7 +13,8 @@
 // instantiate HardwareTimer object
 HardwareTimer * _uclockTimer = new HardwareTimer(TimerInstance);
 
-#define ATOMIC(X) noInterrupts(); X; interrupts();
+// restores the previous state, so it can be nested or used inside an ISR
+#define ATOMIC(X) { uint32_t _uclock_primask = __get_PRIMASK(); __disable_irq(); X; __set_PRIMASK(_uclock_primask); }
 
 // forward declaration of ISR
 void uClockHandler();

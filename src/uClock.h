@@ -72,6 +72,7 @@ class uClockClass {
 
         enum ClockState {
             STOPPED = 0,
+            STOPED = STOPPED, // old spelling, kept for existing sketches
             PAUSED,
             STARTING,
             SYNCING,
@@ -114,7 +115,7 @@ class uClockClass {
             onOutputPPQNEndCallback = callback;
         }
 
-        // Register output sync callbacks before init().
+        // multiple output sync clock signatures callback register
         void setOnSync(PPQNResolution resolution, void (*callback)(uint32_t tick));
 
         void setOnClockStart(void (*callback)()) {
@@ -278,7 +279,9 @@ class uClockClass {
         void resetCounters();
         bool resetCountersToPosition(uint32_t output_tick);
 
-    // private:
+#if !defined(UCLOCK_UNIT_TEST)
+    private:
+#endif
         float inline freqToBpm(uint32_t freq);
         float inline constrainBpm(float bpm);
         void calculateReferencedata();
@@ -331,7 +334,6 @@ class uClockClass {
         // sync callback data
         SyncCallback * sync_callbacks = nullptr;
         uint8_t sync_callback_size = 0;
-        bool initialized = false;
 
         // clock core
         // input/output tick resolution
@@ -389,6 +391,12 @@ class uClockClass {
                      uint32_t platform_timestamp,
                      bool platform_timestamp_valid);
         void updateExternalTempo(uint32_t interval);
+        void acceptExternalInterval(uint32_t interval);
+        void alignCounters(uint32_t output_tick);
+        void runTickOnPulse();
+        bool external_gap = false;
+        volatile bool tick_on_pulse = false;
+        uint32_t phase_locked_tick = 0;
 
         // StepSeq extension
         // main stepseq tick processor

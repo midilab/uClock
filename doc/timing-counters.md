@@ -128,18 +128,21 @@ use it to adjust note length; it does not determine the global clock phase.
 ## Startup and phase correction
 
 `start()` resets all positions. Internal mode enters `STARTED` immediately.
-External mode enters `STARTING`, waits for external pulses in `SYNCING`, then
-sets:
+External mode enters `STARTING`, plays the first tick on the first pulse and
+waits for the next ones in `SYNCING`. If it is more than one pulse off by then,
+counters are rebuilt from the pulse count. Pulse `n` starts tick
+`(n - 1) * mod_clock_ref`:
 
 ```text
-tick = ext_clock_tick * mod_clock_ref
-int_clock_tick = ext_clock_tick
-step_counter = tick / mod_step_ref
-mod_step_counter = 0
+tick = (ext_clock_tick - 1) * mod_clock_ref
+int_clock_tick = ext_clock_tick - 1
+mod_step_counter = tick % mod_step_ref
+step_counter = tick / mod_step_ref, rounded up (the next step to fire)
 ```
 
-Legacy non-strict external phase correction performs the same reconstruction
-at a configured quarter-note boundary. Strict external mode does not use this
+Non-strict external phase correction performs the same reconstruction on the
+pulse that opens a configured quarter-note boundary. Between those, tempo is
+corrected once per input pulse group so the phase error converges to zero. Strict external mode does not use this
 startup or ongoing reconstruction.
 
 ### Strict external pulse ownership
@@ -176,7 +179,7 @@ move callback indices backward or forward, replaying or skipping musical
 events. Non-strict external mode retains the legacy phase-correction behavior.
 
 If pulses disappear, already authorized subdivisions may complete and then
-the clock waits without entering `PAUSED` or `STOPED`. Song position and the
+the clock waits without entering `PAUSED` or `STOPPED`. Song position and the
 logical playing state are preserved. `isExternalClockStalled()` becomes true
 after four accepted pulse periods (with a 20 ms minimum), and a later pulse
 resumes from the next logical tick.
@@ -215,7 +218,8 @@ tap replaces the remaining correction using the newest tempo and observation.
 MIDI Start remains a transport reset to tick zero. MIDI Continue resumes the
 preserved local position. MIDI Clock alone contains no song-position data, so
 after a disconnection uClock cannot infer that the sender moved to another bar;
-that requires a new Start or MIDI Song Position Pointer support.
+that requires a new Start, or a Song Position Pointer applied with
+`resetCountersToPosition()`.
 
 ## Overflow counters
 

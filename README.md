@@ -494,6 +494,32 @@ void setup() {
 }
 ```
 
+#### Strict external mode
+
+By default uClock keeps running at the last known tempo when the external clock goes away. In strict mode each external pulse authorizes only its own output ticks: uClock can never get ahead of the external clock, waits when it stops and resumes from the same position when it comes back. It is also the best choice for low rate clocks (1 to 8 PPQN).
+
+```cpp
+uClock.setClockMode(uClock.EXTERNAL_CLOCK);
+uClock.setStrictExternalMode(true); // default: false
+```
+
+#### Following MIDI Song Position Pointer
+
+Song Position is sent in 16th notes and is followed by a Continue message:
+
+```cpp
+uint32_t song_position = 0;
+
+void onMidiSongPosition(uint16_t beats) {
+    song_position = (uint32_t)beats * (uClock.getOutputPPQN() / 4);
+}
+
+void onMidiContinue() {
+    uClock.start();
+    uClock.resetCountersToPosition(song_position);
+}
+```
+
 ## Configuration API
 
 ### Clock Control
