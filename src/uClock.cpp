@@ -319,6 +319,9 @@ void uClockClass::start()
 {
     ATOMIC(resetCounters())
     start_timer = millis();
+#if defined(USE_UCLOCK_SOFTWARE_TIMER)
+    softwareTimerRestart(micros());
+#endif
 
     if (clock_mode == INTERNAL_CLOCK) {
         ATOMIC(clock_state = STARTED)
@@ -376,6 +379,24 @@ void uClockClass::run()
 #if defined(USE_UCLOCK_SOFTWARE_TIMER)
     // call software timer implementation
     softwareTimerHandler(micros());
+#endif
+}
+
+void uClockClass::run(uint32_t until_micros)
+{
+#if defined(USE_UCLOCK_SOFTWARE_TIMER)
+    softwareTimerHandler(until_micros);
+#else
+    (void)until_micros;
+#endif
+}
+
+uint32_t uClockClass::getTickDueMicros()
+{
+#if defined(USE_UCLOCK_SOFTWARE_TIMER)
+    return softwareTimerTickDueMicros();
+#else
+    return micros();
 #endif
 }
 
