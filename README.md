@@ -32,11 +32,11 @@ Open-source platforms like Arduino and PlatformIO traditionally lack the real-ti
 
 ### PlatformIO
 1. Open platformio.ini, a project configuration file located in the root of PlatformIO project.
-2. Add the following line to the lib_deps option of [env:] section: midilab/uClock@^2.3.0
+2. Add the following line to the lib_deps option of [env:] section: midilab/uClock@^2.4.0
 ```ini
 [env:...]
 lib_deps =
-    midilab/uClock@^2.3.0
+    midilab/uClock@^2.4.0
 ```
 3. Build a project, PlatformIO will automatically install dependencies.
 
@@ -75,6 +75,7 @@ uClock operates through a callback system that triggers your code at precise int
 | `setOnOutputPPQN()` | Main clock pulse | Drive sequencers, process MIDI |
 | `setOnStep()` | 16th note intervals | Step sequencers, drum patterns |
 | `setOnSync()` | Custom sync outputs | Multiple device sync, modular CV |
+| `setOnOutputPPQNEnd()` | End of each tick, after all the callbacks above | Send at once everything queued on the tick |
 | `setOnClockStart()` | Clock start event | Initialize sequences, send MIDI start |
 | `setOnClockStop()` | Clock stop event | Reset states, send MIDI stop |
 | `setOnClockPause()` | Clock pause event | Pause handling |
@@ -461,6 +462,9 @@ void setShuffleTemplate(int8_t* shuff, uint8_t size, uint8_t track = 0);
 
 // Get shuffle offset for note length compensation
 int8_t getShuffleLength(uint8_t track = 0);
+
+// Get the shuffle offset of any step, in ticks
+int8_t getShuffleOffset(uint32_t step, uint8_t track = 0);
 ```
 
 **Shuffle Values**:
@@ -595,6 +599,60 @@ The timing numbers are from a simulation of the real uClock code against a perfe
 
 The Nano numbers are from the compiled firmware running on an ATmega328P emulator. On it, a step is out up to 0.35 ms after its pulse on strict mode, the time needed to process it.
 
+#### Pulses processed late: clockMeAt()
+
+`clockMe()` takes the time of the pulse from the moment you call it. If your pulses wait for something before you process them, like a busy `loop()`, a queue or a USB packet, that wait turns into jitter. If you know when the pulse really arrived, tell it to uClock with `clockMeAt()`:
+
+```cpp
+volatile uint32_t pulse_at = 0;
+volatile bool pulse_pending = false;
+
+// interrupt of the clock input pin
+void onClockPin() {
+    pulse_at = micros();
+    pulse_pending = true;
+}
+
+void loop() {
+    if (pulse_pending) {
+        // the interrupt can't change it while we read
+        noInterrupts();
+        uint32_t observed_at = pulse_at;
+        pulse_pending = false;
+        interrupts();
+        uClock.clockMeAt(observed_at); // time in micros()
+    }
+    // ...
+}
+```
+
+This example keeps only the last pulse. If your `loop()` can take longer than the time between two pulses, use a queue to not lose any.
+
+In a simulation with a 24 PPQN clock at 120 bpm, and pulses processed from 0 to 4 ms late:
+
+| | Worst step, non-strict | Worst step, strict | `getTempo()` |
+|---|------------------------|--------------------|--------------|
+| `clockMe()` | 6.3 ms | 4 ms | 101.7 to 147.2 |
+| `clockMeAt()` | 0.04 ms | 4 ms | 120.0 |
+
+On strict mode a step on a pulse can't be played before the pulse is processed, so only the tempo gets better.
+
+#### State of the external clock
+
+Useful to show the sync state on a display, or to decide what to do when the clock is lost:
+
+```cpp
+// time since the last pulse, in microseconds. 0 if there was none
+uint32_t getExternalClockPulseAge();
+// last interval between two pulses used for the tempo, in microseconds
+uint32_t getLastAcceptedExternalInterval();
+
+// strict mode only
+bool isStrictExternalMode();
+bool isExternalClockStalled();        // waiting for the external clock
+uint16_t getExternalTicksRemaining(); // ticks still allowed by the last pulse
+```
+
 #### Following MIDI Song Position Pointer
 
 Song Position is sent in 16th notes and is followed by a Continue message:
@@ -611,6 +669,22 @@ void onMidiContinue() {
     uClock.resetCountersToPosition(song_position);
 }
 ```
+
+### Aligning the Internal Clock to a Beat
+
+With `syncInternalClockToBeat()` you tell uClock that a beat just happened, and the internal clock moves its own beat to that place. Use it to nudge uClock to a DJ set, a tap button or a beat detector, without going to external mode:
+
+```cpp
+void onTapButton() {
+    // time of the beat, in micros()
+    uClock.syncInternalClockToBeat(micros());
+}
+```
+
+- The correction goes to the nearest beat and is spread along one whole beat, so there is no jump and no step is skipped or repeated.
+- Only the position changes, not the tempo. Use `setTempo()` for that.
+- It works only on internal mode with the clock running, otherwise it returns `false`.
+- `getInternalPhaseCorrectionUs()` tells the size of the last correction, and `getInternalPhaseSlewTicksRemaining()` how many ticks are left to finish it.
 
 ## Configuration API
 
@@ -644,8 +718,11 @@ void setOutputPPQN(PPQNResolution resolution);
 void setInputPPQN(PPQNResolution resolution);
 
 // Available resolutions:
-// PPQN_1, PPQN_2, PPQN_4, PPQN_8, PPQN_12, PPQN_24
+// PPQN_1, PPQN_2, PPQN_4, PPQN_8, PPQN_12, PPQN_16, PPQN_24
 // PPQN_48, PPQN_96, PPQN_384, PPQN_480, PPQN_960
+
+// Get the main output resolution
+PPQNResolution getOutputPPQN();
 ```
 
 **Important**: `inputPPQN` must be ≤ `outputPPQN`
@@ -695,7 +772,27 @@ void loop() {
 
 ⚠️ **Note**: Software timer mode provides less accurate timing than hardware interrupts.
 
-## Migration Guide (v1.x → v2.3)
+A slow `loop()` makes the ticks late, but not the tempo: the ticks that are due are played on the next `run()`, up to 64 of them. If uClock is behind more than that it starts again from now. Change this limit with the `UCLOCK_SOFTWARE_MAX_CATCH_UP` build flag.
+
+#### Playing ahead of time
+
+If your output can be scheduled, like MIDI messages with a timestamp, you can remove the jitter of your `loop()`. Ask for the ticks a bit earlier, and use `getTickDueMicros()` to know when each one should be heard:
+
+```cpp
+void onSync24Callback(uint32_t tick) {
+    // sendAt() is your own function
+    sendAt(uClock.getTickDueMicros(), 0xF8);
+}
+
+void loop() {
+    // play now everything due on the next 5 ms
+    uClock.run(micros() + 5000);
+}
+```
+
+Use a lookahead longer than the slowest turn of your `loop()`. With hardware timers `getTickDueMicros()` is the same as `micros()`.
+
+## Migration Guide (v1.x → v2.4)
 
 ### Breaking Changes
 
@@ -727,6 +824,15 @@ uClock.setOnOutputPPQN(callback);
 If you used `setClock16PPQNOutput()` (16th notes), simply replace with `setOnStep()` - no other changes needed.
 
 If you relied on specific tick values from `setClock96PPQNOutput()`, verify your timing calculations match your chosen PPQN resolution.
+
+### Upgrading from v2.3 to v2.4
+
+Nothing was removed from the API, your v2.3 sketches should compile without changes. What you may notice:
+
+- **External sync is not ahead of the clock anymore.** v2.3.0 was playing around 13 ms early with a 24 PPQN clock at 120 bpm, and more with slower ones. If you added an offset to compensate for it, on your sketch or on your DAW, remove it.
+- **Strict external mode** is new and optional, see [which one to pick](#non-strict-or-strict-which-one-to-pick).
+- **Memory:** only the features you use are linked. The basic clock is smaller, but the step sequencer, shuffle and sync outputs take a bit more than on v2.3.0. See [Memory Usage](#memory-usage).
+- `STOPED` is now `STOPPED`, the old name still works.
 
 ## Examples
 
@@ -761,6 +867,37 @@ Around 600 bytes of flash and 10 bytes of RAM are the memory allocator, shared b
 Tips for small boards:
 - Call these functions only if you need them. An unused `setStrictExternalMode(false)` still links the feature.
 - Without LTO (some third party AVR cores have it disabled by default) flash is still reduced, but RAM is not. Enable it on your board menu if available.
+
+### Debug Trace
+
+To find timing problems on your project, uClock can record its internal events: pulses, tempo changes, phase corrections, steps played, clock lost and back. It is off by default and takes no memory. Turn it on with build flags, for example on PlatformIO:
+
+```ini
+build_flags =
+    -DUCLOCK_ENABLE_TRACE
+    -DUCLOCK_TRACE_BUFFER_SIZE=128
+```
+
+Each event takes around 36 bytes, and the default buffer has 8192 events, so set a size that fits on your board.
+
+```cpp
+#ifdef UCLOCK_ENABLE_TRACE
+void printTrace() {
+    umodular::clock::uClockClass::TraceEvent event;
+    while (uClock.popTraceEvent(event)) {
+        Serial.print(event.timestamp_us);
+        Serial.print(" type: ");
+        Serial.print(event.type); // see TraceEventType on uClock.h
+        Serial.print(" tick: ");
+        Serial.print(event.tick);
+        Serial.print(" value: ");
+        Serial.println(event.value);
+    }
+}
+#endif
+```
+
+The recording freezes when a serious problem is found, to keep the events that came before it. Check it with `isTraceFrozen()` and start again with `clearTrace()`. `getTraceDroppedCount()` tells how many events were lost because the buffer was full.
 
 ### Concurrency Safety
 
