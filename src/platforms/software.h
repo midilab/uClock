@@ -58,6 +58,11 @@ uint32_t softwareTimerTickDueMicros() {
     return uclock_tick_due_us;
 }
 
+// for the ticks played by a pulse of the external clock, not by the timer
+void softwareTimerSetTickDue(uint32_t micros_time) {
+    uclock_tick_due_us = micros_time;
+}
+
 void initTimer(uint32_t init_clock)
 {
     // nothing to set up: just start counting from now

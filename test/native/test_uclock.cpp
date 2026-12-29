@@ -66,6 +66,13 @@ static void record_order_end(uint32_t)
     callback_order.push_back(3);
 }
 
+// the timer always tells when the tick was due
+static void timer_tick(umodular::clock::uClockClass &clock)
+{
+    uclock_tick_due_us = fake_micros;
+    clock.handleInternalClock();
+}
+
 static void run_until_tick(umodular::clock::uClockClass &clock, uint32_t end_tick)
 {
     while (clock.tick < end_tick) {
@@ -911,7 +918,7 @@ static void test_ppqn_1_phase_slew_aligns_next_quarter_boundary()
 
     clock.clockMeAt(1000000);
     for (uint8_t index = 0; index < 70; index++)
-        clock.handleInternalClock();
+        timer_tick(clock);
     TEST_ASSERT_EQUAL_UINT32(71, clock.tick);
 
     clock.clockMeAt(1500000);
@@ -921,7 +928,7 @@ static void test_ppqn_1_phase_slew_aligns_next_quarter_boundary()
     TEST_ASSERT_EQUAL_UINT32(4132, uclock_us_interval);
 
     for (uint8_t index = 1; index < 121; index++)
-        clock.handleInternalClock();
+        timer_tick(clock);
     TEST_ASSERT_EQUAL_UINT32(192, clock.tick);
 
     clock.clockMeAt(2000000);
@@ -938,7 +945,7 @@ static void test_internal_beat_sync_slews_without_changing_tick_sequence()
     clock.start();
 
     fake_micros = 1000;
-    clock.handleInternalClock();
+    timer_tick(clock);
 
     fake_micros = 126000;
     TEST_ASSERT_TRUE(clock.syncInternalClockToBeat(fake_micros));
@@ -947,7 +954,7 @@ static void test_internal_beat_sync_slews_without_changing_tick_sequence()
 
     for (uint16_t index = 0; index < 96; index++) {
         fake_micros += 5208;
-        clock.handleInternalClock();
+        timer_tick(clock);
     }
 
     TEST_ASSERT_EQUAL_UINT16(0, clock.getInternalPhaseSlewTicksRemaining());
@@ -955,6 +962,34 @@ static void test_internal_beat_sync_slews_without_changing_tick_sequence()
     TEST_ASSERT_EQUAL_UINT32(25, sync_24_ticks.size());
     for (uint32_t index = 0; index < sync_24_ticks.size(); index++)
         TEST_ASSERT_EQUAL_UINT32(index, sync_24_ticks[index]);
+}
+
+// the beat can be told late: its time can be older than the last tick
+static void test_internal_beat_sync_accepts_a_beat_older_than_the_last_tick()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (int32_t offset : {-200000, -7000, -1000, 0, 1000, 7000, 200000}) {
+        setUp();
+        Clock clock;
+        clock.init();
+        clock.start();
+        fake_micros = 1000000;
+        // up to tick 96, a beat
+        for (uint32_t i = 0; i < 97; i++) {
+            fake_micros += 5208;
+            timer_tick(clock);
+        }
+        TEST_ASSERT_TRUE(clock.syncInternalClockToBeat(fake_micros + offset));
+        TEST_ASSERT_EQUAL_INT32(offset, clock.getInternalPhaseCorrectionUs());
+        // the same beat, told 20 ticks later
+        uint32_t beat = fake_micros + offset;
+        for (uint32_t i = 0; i < 20; i++) {
+            fake_micros += 5208;
+            timer_tick(clock);
+        }
+        TEST_ASSERT_TRUE(clock.syncInternalClockToBeat(beat));
+        TEST_ASSERT_EQUAL_INT32(offset, clock.getInternalPhaseCorrectionUs());
+    }
 }
 
 static void test_early_external_pulse_catches_up_without_skipping_callbacks()
@@ -1396,6 +1431,55 @@ static void test_software_timer_starts_counting_at_start()
     TEST_ASSERT_EQUAL_UINT32(51000, sw_due_times[0]);
 }
 
+// the ticks played ahead of time are heard when they are due, the beat is compared to that
+static void test_beat_sync_uses_the_time_ticks_are_heard()
+{
+    start_software_clock();
+    uClock.setTempo(120);
+    uClock.start();
+    uint32_t interval = uclock_us_interval;
+    for (fake_micros = 0; fake_micros < interval * 97; fake_micros += 1000)
+        uClock.run(fake_micros + 20000);
+    // tick 96 is due now, and it was worked out 20ms ago
+    fake_micros = interval * 97;
+    TEST_ASSERT_TRUE(uClock.syncInternalClockToBeat(fake_micros));
+    TEST_ASSERT_EQUAL_INT32(0, uClock.getInternalPhaseCorrectionUs());
+    uClock.stop();
+}
+
+// a tick played by a pulse is due when the pulse arrived, not at the last tick of the timer
+static void test_software_timer_due_time_of_ticks_played_by_a_pulse()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (bool strict : {false, true}) {
+        start_software_clock();
+        uClock.setTempo(120);
+        uClock.setStrictExternalMode(strict);
+        uClock.setClockMode(Clock::EXTERNAL_CLOCK);
+        fake_micros = 100000;
+        uClock.start();
+        uint32_t pulse = 0;
+        for (uint32_t i = 0; i < 48; i++) {
+            pulse = 150000 + i * 20833 + (i % 3) * 1000;
+            while (fake_micros + 100 < pulse) {
+                fake_micros += 100;
+                uClock.run();
+            }
+            fake_micros = pulse + 40;
+            size_t played = sw_due_times.size();
+            uClock.clockMeAt(pulse);
+            // on non-strict mode only the first pulse is sure to play a tick
+            if (strict || i == 0)
+                TEST_ASSERT_EQUAL_UINT32(played + 1, sw_due_times.size());
+            if (sw_due_times.size() > played)
+                TEST_ASSERT_EQUAL_UINT32(pulse, sw_due_times.back());
+        }
+        uClock.stop();
+        uClock.setStrictExternalMode(false);
+        uClock.setClockMode(Clock::INTERNAL_CLOCK);
+    }
+}
+
 int main(int, char **)
 {
     UNITY_BEGIN();
@@ -1439,6 +1523,7 @@ int main(int, char **)
     RUN_TEST(test_ppqn_1_tempo_tracks_each_new_interval);
     RUN_TEST(test_ppqn_1_phase_slew_aligns_next_quarter_boundary);
     RUN_TEST(test_internal_beat_sync_slews_without_changing_tick_sequence);
+    RUN_TEST(test_internal_beat_sync_accepts_a_beat_older_than_the_last_tick);
     RUN_TEST(test_early_external_pulse_catches_up_without_skipping_callbacks);
     RUN_TEST(test_external_clock_resumes_after_dropout_without_resetting_position);
     RUN_TEST(test_external_tempo_changes_do_not_duplicate_or_skip_sync_ticks);
@@ -1453,6 +1538,8 @@ int main(int, char **)
     RUN_TEST(test_software_timer_looks_ahead);
     RUN_TEST(test_software_timer_tempo_change_keeps_counting_from_the_last_tick);
     RUN_TEST(test_software_timer_starts_counting_at_start);
+    RUN_TEST(test_beat_sync_uses_the_time_ticks_are_heard);
+    RUN_TEST(test_software_timer_due_time_of_ticks_played_by_a_pulse);
     RUN_TEST(test_trace_freezes_after_first_anomaly);
     return UNITY_END();
 }

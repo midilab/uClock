@@ -135,11 +135,8 @@ namespace umodular { namespace clock {
 
 static inline uint32_t clock_diff(uint32_t old_clock, uint32_t new_clock)
 {
-    if (new_clock >= old_clock) {
-        return new_clock - old_clock;
-    } else {
-        return new_clock + (4294967295UL - old_clock);
-    }
+    // it is right when micros() overflows too
+    return new_clock - old_clock;
 }
 
 // see uClock.h, installed by the setters of each optional feature
@@ -227,7 +224,7 @@ void uClockClass::handleInternalClock()
         return;
     }
 
-    last_internal_tick_us = micros();
+    uint32_t tick_us = getTickDueMicros();
 
     // tick phase lock and external tempo match for EXTERNAL_CLOCK mode
     if (clock_mode == EXTERNAL_CLOCK && !strict_external_mode) {
@@ -332,6 +329,7 @@ void uClockClass::handleInternalClock()
         onOutputPPQNEndCallback(tick);
 
     // internal ticking
+    last_internal_tick_us = tick_us;
     ++tick;
 
     if (strict_tick_hook && clock_mode == EXTERNAL_CLOCK && strict_external_mode &&
@@ -462,6 +460,11 @@ void uClockClass::runTickOnPulse()
     if (!tick_on_pulse)
         return;
     tick_on_pulse = false;
+    #if defined(USE_UCLOCK_SOFTWARE_TIMER)
+        // strict mode does it by itself, the tick may have to wait for a running one
+        if (!strict_external_mode)
+            softwareTimerSetTickDue(ext_clock_us);
+    #endif
     #if defined(UCLOCK_HAS_PLATFORM_TICK_NOW)
         uclockPlatformTickNow();
     #else
@@ -539,6 +542,9 @@ bool uClockClass::strictTick()
         strict_on_pulse = false;
         strict_skipped = false;
         strict_aligned = false;
+        #if defined(USE_UCLOCK_SOFTWARE_TIMER)
+            softwareTimerSetTickDue(ext_clock_us);
+        #endif
         due = external_ticks_remaining > 0;
         // some timers only load a new interval at their next tick, don't lose a correction
         if (strict_correcting)
@@ -1248,13 +1254,15 @@ bool uClockClass::syncInternalClockToBeat(uint32_t observed_at_us)
         return false;
 
     uint32_t tick_interval = bpmToMicroSeconds(tempo);
-    uint32_t beat_interval = tick_interval * output_ppqn;
-    uint32_t elapsed = clock_diff(last_tick_us, observed_at_us);
-    uint32_t phase_us = ((last_tick % output_ppqn) * tick_interval + elapsed) %
-        beat_interval;
-    int32_t correction = phase_us <= beat_interval / 2
-        ? (int32_t)phase_us
-        : (int32_t)phase_us - (int32_t)beat_interval;
+    int32_t beat_interval = tick_interval * output_ppqn;
+    // the beat can be older than the last tick
+    int32_t elapsed = (int32_t)(observed_at_us - last_tick_us) % beat_interval;
+    int32_t correction = (int32_t)((last_tick % output_ppqn) * tick_interval) + elapsed;
+    // to the nearest beat
+    while (correction > beat_interval / 2)
+        correction -= beat_interval;
+    while (correction < -(beat_interval / 2))
+        correction += beat_interval;
 
     ATOMIC(
         internal_phase_correction_us = correction;
