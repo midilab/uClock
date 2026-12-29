@@ -77,6 +77,7 @@ pio ci --lib . --board uno examples/MidiClock
 |-------|---------|
 | Arduino Uno | `--board uno examples/MidiClock` |
 | Teensy 4.1 | `--board teensy41 --project-option "build_flags=-DUSB_MIDI_SERIAL" examples/TeensyUsbMasterMidiClock` |
+| ESP32-S3 | `--board esp32-s3-devkitc-1 examples/ESP32UartMasterMidiClock` |
 | STM32 Blue Pill | `--board bluepill_f103c8 examples/STM32UartMasterMidiClock` |
 | Seeed XIAO M0 | `--board seeed_xiao examples/GenericMasterOrExternalSync` |
 

@@ -210,7 +210,7 @@ timeout 25 /tmp/qemu/bin/qemu-system-xtensa -nographic -machine esp32 -no-reboot
     -drive file=/tmp/esp32/firmware.ino.merged.bin,if=mtd,format=raw < /dev/null
 ```
 
-The firmware doesn't end by itself, `timeout` closes the emulator. Expected, with version 3.3.12 of the ESP32 core:
+The firmware doesn't end by itself, `timeout` closes the emulator. Expected, with versions 3.3.12 and 4.0.0 of the ESP32 core:
 
 ```text
 internal clock at 120 bpm: 119.4 bpm
