@@ -508,9 +508,6 @@ void uClockClass::alignCounters(uint32_t output_tick)
         tracks[track].mod_step_counter = output_tick % mod_step_ref;
         tracks[track].step_counter = (output_tick + mod_step_ref - 1) / mod_step_ref;
         tracks[track].shuffle.current_shff_valid = false;
-        tracks[track].shuffle.previous_shff = 0;
-        tracks[track].shuffle.skip_next_phase_zero = false;
-        tracks[track].shuffle.shuffle_shoot_ctrl = true;
     }
 }
 
@@ -880,19 +877,39 @@ void uClockClass::stepSeqHook(uClockClass &clock)
     clock.stepSeqTick();
 }
 
+// alloc once and forever policy
+void uClockClass::initTracks(uint8_t track_number)
+{
+    TRACK_SLOT * new_tracks = new TRACK_SLOT[track_number];
+    ATOMIC(
+        // already playing? go on from the next step
+        for (uint8_t track = 0; tick > 0 && track < track_number; track++) {
+            new_tracks[track].mod_step_counter = tick % mod_step_ref;
+            new_tracks[track].step_counter = (tick + mod_step_ref - 1) / mod_step_ref;
+        }
+        tracks = new_tracks;
+        track_slots_size = track_number;
+        step_seq_hook = stepSeqHook;
+    )
+}
+
+// each step has its own place on the tick count, moved by its shuffle offset. A step that
+// is late for any reason plays now, so the ones after it are never moved
+bool uClockClass::isStepDue(uint8_t track, int8_t offset)
+{
+    return (int32_t)(tracks[track].step_counter * mod_step_ref + offset - tick) <= 0;
+}
+
 void uClockClass::stepSeqTick()
 {
     for (uint8_t track=0; track < track_slots_size; track++) {
         bool stepProcess = false;
         if (tracks[track].mod_step_counter >= mod_step_ref)
             tracks[track].mod_step_counter = 0;
-        if (!shuffle_hook || !tracks[track].shuffle.tmplt.active) {
-            if (tracks[track].mod_step_counter == 0
-                && int32_t(uint32_t(tracks[track].step_counter * mod_step_ref) - tick) <= 0)
-                stepProcess = true;
-        } else if (shuffle_hook(*this, track)) {
-            stepProcess = true;
-        }
+        if (!shuffle_hook || !tracks[track].shuffle.tmplt.active)
+            stepProcess = isStepDue(track, 0);
+        else
+            stepProcess = shuffle_hook(*this, track);
 
         if (stepProcess) {
             #ifdef UCLOCK_ENABLE_TRACE
@@ -945,23 +962,7 @@ void uClockClass::setShuffle(bool active, uint8_t track)
             shuffle_hook = [](uClockClass &clock, uint8_t track) { return clock.processShuffle(track); };
             tracks[track].shuffle.tmplt.active = active;
             tracks[track].shuffle.current_shff_valid = false;
-            tracks[track].shuffle.previous_shff = 0;
-            tracks[track].shuffle.skip_next_phase_zero = false;
-            // A newly enabled nonnegative step belongs to the next modulo
-            // window. processShuffle() immediately arms negative offsets.
-            tracks[track].shuffle.shuffle_shoot_ctrl = !active;
-            if (active && mod_step_ref > 0) {
-                const uint32_t nominal_tick = tracks[track].step_counter * mod_step_ref;
-                const int32_t until_nominal = int32_t(nominal_tick - tick);
-                tracks[track].shuffle.skip_next_phase_zero =
-                    until_nominal >= mod_step_ref;
-                const int8_t offset = tracks[track].shuffle.tmplt.step[
-                    tracks[track].step_counter % tracks[track].shuffle.tmplt.size];
-                if (offset < 0 && until_nominal + offset < 0) {
-                    tracks[track].shuffle.current_shff = 0;
-                    tracks[track].shuffle.current_shff_valid = true;
-                }
-            }
+            tracks[track].shuffle.shuffle_length_ctrl = 0;
             #ifdef UCLOCK_ENABLE_TRACE
                 traceEvent(TRACE_SHUFFLE_STATE, track, tracks[track].step_counter,
                        tracks[track].mod_step_counter, active ? 1 : 0, -1,
@@ -994,20 +995,20 @@ void uClockClass::setShuffleData(uint8_t step, int8_t tick, uint8_t track)
     if (tracks == nullptr || track >= track_slots_size)
         return;
 
-    if (step >= MAX_SHUFFLE_TEMPLATE_SIZE ||
-        tick <= -(int16_t)(output_ppqn / 4) || tick >= (int16_t)(output_ppqn / 4))
+    if (step >= MAX_SHUFFLE_TEMPLATE_SIZE)
         return;
-        ATOMIC(
-            #ifdef UCLOCK_ENABLE_TRACE
-                int8_t previous = tracks[track].shuffle.tmplt.step[step];
-            #endif
-            tracks[track].shuffle.tmplt.step[step] = tick;
-            #ifdef UCLOCK_ENABLE_TRACE
-                if (previous != tick)
-                    traceEvent(TRACE_SHUFFLE_CHANGE, track, step,
-                        tracks[track].mod_step_counter, tick, -1, previous);
-            #endif
-        )
+
+    ATOMIC(
+        #ifdef UCLOCK_ENABLE_TRACE
+            int8_t previous = tracks[track].shuffle.tmplt.step[step];
+        #endif
+        tracks[track].shuffle.tmplt.step[step] = tick;
+        #ifdef UCLOCK_ENABLE_TRACE
+            if (previous != tick)
+                traceEvent(TRACE_SHUFFLE_CHANGE, track, step,
+                    tracks[track].mod_step_counter, tick, -1, previous);
+        #endif
+    )
 }
 
 void uClockClass::setShuffleTemplate(const int8_t * shuff, uint8_t size, uint8_t track)
@@ -1017,10 +1018,6 @@ void uClockClass::setShuffleTemplate(const int8_t * shuff, uint8_t size, uint8_t
 
     if (size > MAX_SHUFFLE_TEMPLATE_SIZE)
         size = MAX_SHUFFLE_TEMPLATE_SIZE;
-    for (uint8_t i = 0; i < size; i++) {
-        if (shuff[i] <= -(int16_t)(output_ppqn / 4) || shuff[i] >= (int16_t)(output_ppqn / 4))
-            return;
-    }
 
     ATOMIC(
         tracks[track].shuffle.tmplt.size = size;
@@ -1038,12 +1035,14 @@ void uClockClass::setShuffleTemplate(const int8_t * shuff, uint8_t size, uint8_t
     )
 }
 
-int8_t uClockClass::getShuffleLength(uint8_t track)
+int16_t uClockClass::getShuffleLength(uint8_t track)
 {
     if (tracks == nullptr || track >= track_slots_size)
         return 0;
 
-    return tracks[track].shuffle.shuffle_length_ctrl;
+    int16_t length = 0;
+    ATOMIC(length = tracks[track].shuffle.shuffle_length_ctrl)
+    return length;
 }
 
 int8_t uClockClass::getShuffleOffset(uint32_t step, uint8_t track)
@@ -1051,7 +1050,14 @@ int8_t uClockClass::getShuffleOffset(uint32_t step, uint8_t track)
     if (tracks == nullptr || track >= track_slots_size || tracks[track].shuffle.tmplt.size == 0)
         return 0;
 
-    return tracks[track].shuffle.tmplt.step[step % tracks[track].shuffle.tmplt.size];
+    // less than one step for each side, at the resolution in use now
+    int16_t limit = output_ppqn / 4 - 1;
+    int8_t offset = tracks[track].shuffle.tmplt.step[step % tracks[track].shuffle.tmplt.size];
+    if (offset > limit)
+        return limit;
+    if (offset < -limit)
+        return -limit;
+    return offset;
 }
 
 bool uClockClass::processShuffle(uint8_t track)
@@ -1067,47 +1073,21 @@ bool uClockClass::processShuffle(uint8_t track)
         return false;
     }
 
-    int8_t mod_shuffle = 0;
+    SHUFFLE_DATA &shuffle = tracks[track].shuffle;
 
-    if (!tracks[track].shuffle.current_shff_valid) {
-        tracks[track].shuffle.current_shff = tracks[track].shuffle.tmplt.step[
-            tracks[track].step_counter % tracks[track].shuffle.tmplt.size];
-        tracks[track].shuffle.current_shff_valid = true;
-        if (tracks[track].shuffle.current_shff < 0) {
-            tracks[track].shuffle.shuffle_shoot_ctrl = true;
-        } else if (tracks[track].shuffle.previous_shff < 0) {
-            tracks[track].shuffle.skip_next_phase_zero = true;
-        }
+    // the offset is kept until its step plays, template edits are for the steps after it
+    if (!shuffle.current_shff_valid) {
+        shuffle.current_shff = getShuffleOffset(tracks[track].step_counter, track);
+        shuffle.current_shff_valid = true;
     }
 
-    if (!tracks[track].shuffle.shuffle_shoot_ctrl &&
-        tracks[track].mod_step_counter == 0) {
-        if (tracks[track].shuffle.skip_next_phase_zero) {
-            tracks[track].shuffle.skip_next_phase_zero = false;
-        } else {
-            tracks[track].shuffle.shuffle_shoot_ctrl = true;
-        }
-    }
+    if (!isStepDue(track, shuffle.current_shff))
+        return false;
 
-    int8_t shff = tracks[track].shuffle.current_shff;
-
-    if (shff >= 0) {
-        mod_shuffle = tracks[track].mod_step_counter - shff;
-    } else if (shff < 0) {
-        mod_shuffle = tracks[track].mod_step_counter - (mod_step_ref + shff);
-    }
-
-    // shuffle_shoot_ctrl helps keep track if we have shoot or not a note for the step space of output_ppqn/4 pulses
-    if (mod_shuffle == 0 && tracks[track].shuffle.shuffle_shoot_ctrl == true) {
-        // keep track of next note shuffle for current note length control
-        tracks[track].shuffle.shuffle_length_ctrl = tracks[track].shuffle.tmplt.step[(tracks[track].step_counter+1)%tracks[track].shuffle.tmplt.size];
-        tracks[track].shuffle.shuffle_length_ctrl -= shff;
-        tracks[track].shuffle.previous_shff = shff;
-        tracks[track].shuffle.shuffle_shoot_ctrl = false;
-        return true;
-    }
-
-    return false;
+    // difference to the next step, for the length of the current note
+    shuffle.shuffle_length_ctrl = getShuffleOffset(tracks[track].step_counter + 1, track) -
+        shuffle.current_shff;
+    return true;
 }
 
 uint32_t uClockClass::bpmToMicroSeconds(float bpm)
@@ -1417,9 +1397,6 @@ void uClockClass::resetCounters()
         tracks[track].step_counter = 0;
         tracks[track].mod_step_counter = 0;
         tracks[track].shuffle.current_shff_valid = false;
-        tracks[track].shuffle.previous_shff = 0;
-        tracks[track].shuffle.skip_next_phase_zero = false;
-        tracks[track].shuffle.shuffle_shoot_ctrl = true;
     }
 
     // external bpm read buffer

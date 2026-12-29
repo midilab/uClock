@@ -11,7 +11,7 @@ static uint32_t fake_micros = 0;
 static umodular::clock::uClockClass *callback_clock = nullptr;
 static std::vector<uint32_t> fired_steps;
 static std::vector<uint32_t> fired_ticks;
-static std::vector<int8_t> shuffle_lengths;
+static std::vector<int16_t> shuffle_lengths;
 static std::vector<uint32_t> sync_24_ticks;
 static uint32_t sync_24_count = 0;
 static uint32_t sync_4_count = 0;
@@ -1161,9 +1161,9 @@ static void test_shuffle_length_is_next_offset_minus_current_offset()
     clock.setShuffle(true);
     run_until_tick(clock, 40);
 
-    const int8_t expected_lengths[] = {-16, 16};
+    const int16_t expected_lengths[] = {-16, 16};
     TEST_ASSERT_EQUAL_UINT32(2, shuffle_lengths.size());
-    TEST_ASSERT_EQUAL_INT8_ARRAY(expected_lengths, shuffle_lengths.data(), 2);
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected_lengths, shuffle_lengths.data(), 2);
 }
 
 static void test_shuffle_offset_wraps_at_template_size()
@@ -1204,6 +1204,168 @@ static void test_live_shuffle_update_preserves_latched_step()
     TEST_ASSERT_EQUAL_UINT32(3, fired_ticks.size());
     TEST_ASSERT_EQUAL_UINT32_ARRAY(expected_steps, fired_steps.data(), 3);
     TEST_ASSERT_EQUAL_UINT32_ARRAY(expected_ticks, fired_ticks.data(), 3);
+}
+
+// where each step has to play: n * 24 + its offset, never before the clock starts
+static void assert_steps_in_place(const int8_t *shuffle, uint8_t size, size_t from = 0)
+{
+    for (size_t i = from; i < fired_steps.size(); i++) {
+        int32_t place = (int32_t)fired_steps[i] * 24 + shuffle[fired_steps[i] % size];
+        TEST_ASSERT_EQUAL_INT32(place < 0 ? 0 : place, fired_ticks[i]);
+    }
+}
+
+static void test_shuffle_plays_each_step_in_its_place_from_the_start()
+{
+    // early first step, opposite offsets, and the biggest ones
+    const int8_t templates[][2] = {{0, 12}, {-4, 0}, {-4, 6}, {6, -6}, {-23, 0}, {0, -23}, {23, 23}, {11, -12}};
+    for (const auto &shuffle : templates) {
+        for (bool before_start : {false, true}) {
+            setUp();
+            umodular::clock::uClockClass clock;
+            callback_clock = &clock;
+            clock.setOnStep(record_step);
+            clock.init();
+            clock.setShuffleTemplate(shuffle, 2);
+            if (before_start)
+                clock.setShuffle(true);
+            clock.start();
+            clock.setShuffle(true);
+            run_until_tick(clock, 24 * 16);
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT32(15, fired_steps.size());
+            assert_steps_in_order();
+            assert_steps_in_place(shuffle, 2);
+        }
+    }
+}
+
+// steps can't cross: one that should play before the last one waits for it
+static void test_shuffle_offsets_that_overlap_keep_the_rate()
+{
+    const int8_t templates[][2] = {{12, -12}, {10, -20}, {23, -23}};
+    for (const auto &shuffle : templates) {
+        setUp();
+        umodular::clock::uClockClass clock;
+        callback_clock = &clock;
+        clock.setOnStep(record_step);
+        clock.init();
+        clock.setShuffleTemplate(shuffle, 2);
+        clock.setShuffle(true);
+        clock.start();
+        run_until_tick(clock, 24 * 16);
+        assert_steps_in_order();
+        TEST_ASSERT_EQUAL_UINT32(16, fired_steps.size());
+        for (size_t i = 0; i < fired_steps.size(); i++)
+            TEST_ASSERT_EQUAL_UINT32(i % 2 ? fired_ticks[i - 1] + 1 : i * 24 + shuffle[0], fired_ticks[i]);
+    }
+}
+
+// turning it on and off at any moment never loses a step
+static void test_shuffle_can_be_switched_at_any_tick()
+{
+    const int8_t templates[][2] = {{0, 2}, {0, 12}, {0, 23}, {0, -6}, {6, -6}, {-4, 0}};
+    const int8_t straight[] = {0, 0};
+    for (const auto &shuffle : templates) {
+        for (uint32_t off = 24; off < 72; off++) {
+            for (uint32_t on : {off + 1, off + 13, off + 30, 0u}) {
+                setUp();
+                umodular::clock::uClockClass clock;
+                callback_clock = &clock;
+                clock.setOnStep(record_step);
+                clock.init();
+                clock.setShuffleTemplate(shuffle, 2);
+                clock.setShuffle(true);
+                clock.start();
+                run_until_tick(clock, off);
+                clock.setShuffle(false);
+                TEST_ASSERT_EQUAL_INT(0, clock.getShuffleLength());
+                if (on > 0) {
+                    run_until_tick(clock, on);
+                    clock.setShuffle(true);
+                }
+                run_until_tick(clock, 24 * 12);
+                assert_steps_in_order();
+                assert_steps_in_place(on > 0 ? shuffle : straight, 2, 6);
+            }
+        }
+    }
+}
+
+static void test_shuffle_stays_in_place_after_the_position_changes()
+{
+    const int8_t shuffle[] = {-4, 6};
+    umodular::clock::uClockClass clock;
+    callback_clock = &clock;
+    clock.setOnStep(record_step);
+    clock.init();
+    clock.setShuffleTemplate(shuffle, 2);
+    clock.setShuffle(true);
+    clock.start();
+    run_until_tick(clock, 50);
+    clock.resetCountersToPosition(24 * 33);
+    fired_steps.clear();
+    fired_ticks.clear();
+    run_until_tick(clock, 24 * 40);
+    TEST_ASSERT_EQUAL_UINT32(33, fired_steps[0]);
+    for (size_t i = 1; i < fired_steps.size(); i++)
+        TEST_ASSERT_EQUAL_UINT32(fired_steps[i - 1] + 1, fired_steps[i]);
+    assert_steps_in_place(shuffle, 2);
+}
+
+// the template can be set before the resolution, its range is the one of the resolution in use
+static void test_shuffle_template_does_not_depend_on_the_setup_order()
+{
+    using Clock = umodular::clock::uClockClass;
+    const int8_t shuffle[] = {0, 60};
+    Clock clock;
+    callback_clock = &clock;
+    clock.setOnStep(record_step);
+    clock.setShuffleTemplate(shuffle, 2);
+    TEST_ASSERT_EQUAL_INT8(23, clock.getShuffleOffset(1));
+    clock.setOutputPPQN(Clock::PPQN_480);
+    TEST_ASSERT_EQUAL_INT8(60, clock.getShuffleOffset(1));
+    clock.init();
+    clock.setShuffle(true);
+    clock.start();
+    run_until_tick(clock, 480);
+    const uint32_t expected_ticks[] = {0, 180, 240, 420};
+    TEST_ASSERT_EQUAL_UINT32(4, fired_ticks.size());
+    TEST_ASSERT_EQUAL_UINT32_ARRAY(expected_ticks, fired_ticks.data(), 4);
+}
+
+static void test_shuffle_length_fits_high_resolutions()
+{
+    using Clock = umodular::clock::uClockClass;
+    const int8_t shuffle[] = {80, -80};
+    Clock clock;
+    callback_clock = &clock;
+    clock.setOnStep(record_step);
+    clock.setOutputPPQN(Clock::PPQN_384);
+    clock.init();
+    clock.setShuffleTemplate(shuffle, 2);
+    clock.setShuffle(true);
+    clock.start();
+    run_until_tick(clock, 384);
+    const int32_t expected_lengths[] = {-160, 160, -160, 160};
+    for (size_t i = 0; i < 4; i++)
+        TEST_ASSERT_EQUAL_INT32(expected_lengths[i], shuffle_lengths[i]);
+}
+
+// registered while playing: starts at the next step, not from the first one
+static void test_step_callback_can_be_set_while_playing()
+{
+    umodular::clock::uClockClass clock;
+    callback_clock = &clock;
+    clock.init();
+    clock.start();
+    run_until_tick(clock, 100);
+    clock.setOnStep(record_step);
+    run_until_tick(clock, 200);
+    const uint32_t expected_steps[] = {5, 6, 7, 8};
+    const uint32_t expected_ticks[] = {120, 144, 168, 192};
+    TEST_ASSERT_EQUAL_UINT32(4, fired_steps.size());
+    TEST_ASSERT_EQUAL_UINT32_ARRAY(expected_steps, fired_steps.data(), 4);
+    TEST_ASSERT_EQUAL_UINT32_ARRAY(expected_ticks, fired_ticks.data(), 4);
 }
 
 static void test_trace_freezes_after_first_anomaly()
@@ -1251,8 +1413,6 @@ static void test_position_reset_preserves_callback_and_step_alignment()
             const auto state = clock.clock_state;
             const float tempo = clock.getTempo();
             clock.tracks[0].shuffle.current_shff_valid = true;
-            clock.tracks[0].shuffle.skip_next_phase_zero = true;
-            clock.tracks[0].shuffle.previous_shff = 8;
             clock.ext_interval_buffer[0] = 12345;
             clock.internal_phase_correction_remaining_us = 100;
             sync_24_ticks.clear(); fired_steps.clear();
@@ -1262,8 +1422,6 @@ static void test_position_reset_preserves_callback_and_step_alignment()
             TEST_ASSERT_EQUAL_FLOAT(tempo, clock.getTempo());
             TEST_ASSERT_TRUE(sync_24_ticks.empty() && fired_steps.empty());
             TEST_ASSERT_FALSE(clock.tracks[0].shuffle.current_shff_valid);
-            TEST_ASSERT_FALSE(clock.tracks[0].shuffle.skip_next_phase_zero);
-            TEST_ASSERT_EQUAL_INT(0, clock.tracks[0].shuffle.previous_shff);
             TEST_ASSERT_EQUAL_UINT32(0, clock.ext_interval_buffer[0]);
             TEST_ASSERT_EQUAL_INT(0, clock.internal_phase_correction_remaining_us);
             TEST_ASSERT_EQUAL_UINT32(position, clock.tick);
@@ -1532,6 +1690,13 @@ int main(int, char **)
     RUN_TEST(test_shuffle_length_is_next_offset_minus_current_offset);
     RUN_TEST(test_shuffle_offset_wraps_at_template_size);
     RUN_TEST(test_live_shuffle_update_preserves_latched_step);
+    RUN_TEST(test_shuffle_plays_each_step_in_its_place_from_the_start);
+    RUN_TEST(test_shuffle_offsets_that_overlap_keep_the_rate);
+    RUN_TEST(test_shuffle_can_be_switched_at_any_tick);
+    RUN_TEST(test_shuffle_stays_in_place_after_the_position_changes);
+    RUN_TEST(test_shuffle_template_does_not_depend_on_the_setup_order);
+    RUN_TEST(test_shuffle_length_fits_high_resolutions);
+    RUN_TEST(test_step_callback_can_be_set_while_playing);
     RUN_TEST(test_software_timer_keeps_time_when_polled_late);
     RUN_TEST(test_software_timer_catches_up_after_a_gap);
     RUN_TEST(test_software_timer_resyncs_after_a_long_stall);

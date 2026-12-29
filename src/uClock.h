@@ -37,8 +37,9 @@
 namespace umodular { namespace clock {
 
 // Shuffle templates are specific for each PPQN output resolution
-// min: -(output_ppqn/4)-1 ticks
+// min: -(output_ppqn/4)+1 ticks
 // max: (output_ppqn/4)-1 ticks
+// values out of this range are played as the closest limit
 // adjust the size of you template if more than 16 shuffle step info needed
 #define MAX_SHUFFLE_TEMPLATE_SIZE   16
 
@@ -142,21 +143,15 @@ class uClockClass {
         // keep API compatibility for setOnStep global track
         void setOnStep(void (*callback)(uint32_t step)) {
             if (tracks == nullptr) {
-                track_slots_size = 1;
-                // alloc once and forever policy
-                tracks = new TRACK_SLOT[track_slots_size];
                 onStepGlobalCallback = callback;
-                step_seq_hook = stepSeqHook;
+                initTracks(1);
             }
         }
         // extended stepSeq multitrack support for setOnStep
         void setOnStep(void (*callback)(uint32_t step, uint8_t track), uint8_t track_number) {
             if (tracks == nullptr) {
-                track_slots_size = track_number;
-                // alloc once and forever policy
-                tracks = new TRACK_SLOT[track_slots_size];
                 onStepMultiCallback = callback;
-                step_seq_hook = stepSeqHook;
+                initTracks(track_number);
             }
         }
 
@@ -186,7 +181,8 @@ class uClockClass {
         void setShuffleTemplate(const int8_t * shuff, uint8_t size, uint8_t track = 0);
         int8_t getShuffleOffset(uint32_t step, uint8_t track = 0);
         // Difference between the next and current shuffle offsets, in output-PPQN ticks.
-        int8_t getShuffleLength(uint8_t track = 0);
+        // 0 if shuffle is off. It fits an int8_t up to PPQN_96
+        int16_t getShuffleLength(uint8_t track = 0);
 
         // for software timer implementation(fallback for no board support)
         void run();
@@ -322,11 +318,8 @@ class uClockClass {
         typedef struct {
             volatile SHUFFLE_TEMPLATE tmplt;
             int8_t current_shff = 0;
-            int8_t previous_shff = 0;
             bool current_shff_valid = false;
-            bool skip_next_phase_zero = false;
-            bool shuffle_shoot_ctrl = true;
-            volatile int8_t shuffle_length_ctrl = 0;
+            volatile int16_t shuffle_length_ctrl = 0;
         } SHUFFLE_DATA;
         
         typedef struct {
@@ -434,6 +427,8 @@ class uClockClass {
         // StepSeq extension
         // main stepseq tick processor
         void stepSeqTick();
+        void initTracks(uint8_t track_number);
+        bool isStepDue(uint8_t track, int8_t offset);
         // stepseq shuffle processor
         bool processShuffle(uint8_t track = 0);
         TRACK_SLOT * tracks = nullptr;
