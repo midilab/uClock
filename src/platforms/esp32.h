@@ -62,6 +62,9 @@ void initTimer(uint32_t init_clock)
 
 void setTimer(uint32_t us_interval)
 {
+    // set before init(), that starts the timer at the current tempo
+    if (_uclockTimer == NULL)
+        return;
     timerAlarm(_uclockTimer, us_interval, true, 0);
     // the hardware fires the alarm at once if the counter is already past it. In case it
     // doesn't, restart the counter and play the tick that is due

@@ -242,9 +242,12 @@ void uClockClass::handleInternalClock()
             return;
         }
 
-        // read before micros(), a pulse can arrive in between
-        uint32_t last_pulse_us = ext_clock_us;
-        uint32_t sync_interval = clock_diff(last_pulse_us, micros());
+        // time since the last pulse, read before micros(): a new one can arrive in between
+        uint32_t sync_interval = 0;
+        if (group_start) {
+            uint32_t last_pulse_us = ext_clock_us;
+            sync_interval = clock_diff(last_pulse_us, micros());
+        }
 
         // one pulse ahead is for the tempo correction below, going back repeats steps
         if (group_start && (phase_error > 1 || phase_error < -1)) {
@@ -1138,8 +1141,8 @@ void uClockClass::setOutputPPQN(PPQNResolution resolution)
     if (resolution < PPQN_4)
         return;
 
-    // dont allow output_ppqn lower than input_ppqn
-    if (resolution < input_ppqn)
+    // the input clock has to divide it, see setInputPPQN()
+    if (resolution % input_ppqn != 0)
         return;
 
     // all the sync outputs already set have to be played from it

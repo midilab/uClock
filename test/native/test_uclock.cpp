@@ -1455,6 +1455,11 @@ static void test_resolutions_have_to_divide_the_output_one()
     TEST_ASSERT_EQUAL(Clock::PPQN_24, input.input_ppqn);
     input.setInputPPQN(Clock::PPQN_8);
     TEST_ASSERT_EQUAL(Clock::PPQN_8, input.input_ppqn);
+    // the same rule when the output changes: 8 PPQN can't drive 12
+    input.setOutputPPQN(Clock::PPQN_12);
+    TEST_ASSERT_EQUAL(Clock::PPQN_24, input.getOutputPPQN());
+    input.setOutputPPQN(Clock::PPQN_16);
+    TEST_ASSERT_EQUAL(Clock::PPQN_16, input.getOutputPPQN());
 }
 
 static void test_changing_input_ppqn_while_playing_keeps_tempo_and_position()
