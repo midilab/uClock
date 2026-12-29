@@ -63,7 +63,10 @@ void initTimer(uint32_t init_clock)
 void setTimer(uint32_t us_interval)
 {
     timerAlarm(_uclockTimer, us_interval, true, 0);
-    // already past the new alarm? don't rely on the hardware to notice: fire it now
-    if (timerRead(_uclockTimer) >= us_interval)
-        timerWrite(_uclockTimer, us_interval - 1);
+    // the hardware fires the alarm at once if the counter is already past it. In case it
+    // doesn't, restart the counter and play the tick that is due
+    if (timerRead(_uclockTimer) >= us_interval) {
+        timerWrite(_uclockTimer, 0);
+        uclockPlatformTickNow();
+    }
 }
