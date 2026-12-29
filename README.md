@@ -496,7 +496,7 @@ void setup() {
 
 #### Strict external mode
 
-By default uClock keeps running at the last known tempo when the external clock goes away. In strict mode each external pulse authorizes only its own output ticks: uClock can never get ahead of the external clock, waits when it stops and resumes from the same position when it comes back. It is also the best choice for low rate clocks (1 to 8 PPQN).
+By default uClock keeps running at the last known tempo when the external clock goes away. In strict mode each external pulse authorizes only its own output ticks: uClock can never get ahead of the external clock, waits when it stops and resumes from the same position when it comes back. Each pulse plays its own tick right away, and the ones up to the next pulse are evenly spaced. It is also the best choice for low rate clocks (1 to 8 PPQN).
 
 ```cpp
 uClock.setClockMode(uClock.EXTERNAL_CLOCK);
@@ -656,11 +656,11 @@ Measured on an Arduino Nano, with Arduino IDE default options:
 
 | Feature | Used when you call | Flash | RAM | Heap |
 |---------|--------------------|-------|-----|------|
-| Internal and external clock, `setOnOutputPPQN()` | always | 4970 | 99 | - |
-| Step sequencer | `setOnStep()` | +1532 | +12 | 31 per track |
+| Internal and external clock, `setOnOutputPPQN()` | always | 4944 | 99 | - |
+| Step sequencer | `setOnStep()` | +1596 | +12 | 31 per track |
 | Shuffle | `setShuffle()` | +832 | +4 | - |
-| Sync outputs | `setOnSync()` | +1500 | +12 | 14 per output |
-| Strict external mode | `setStrictExternalMode()` | +2214 | +4 | - |
+| Sync outputs | `setOnSync()` | +1518 | +12 | 14 per output |
+| Strict external mode | `setStrictExternalMode()` | +3056 | +16 | - |
 | Sync internal clock to a beat | `syncInternalClockToBeat()` | +1022 | +13 | - |
 | Smooth external tempo reading | `setExtIntervalBuffer()` | +1594 | +12 | 4 per interval + 2 |
 

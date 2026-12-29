@@ -5,6 +5,7 @@
 #include "uClock.h"
 
 extern uint32_t uclock_us_interval;
+extern uint32_t uclock_tick_due_us;
 
 static uint32_t fake_micros = 0;
 static umodular::clock::uClockClass *callback_clock = nullptr;
@@ -209,6 +210,130 @@ static void test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_
     play_pulses(clock, 24 * 4 + 1, 20833);
     play_until(clock, fake_micros + 2000000);
     assert_steps_in_order();
+}
+
+static std::vector<uint32_t> output_tick_times;
+static umodular::clock::uClockClass *busy_clock = nullptr;
+
+static void record_output_tick_time(uint32_t tick)
+{
+    (void)tick;
+    output_tick_times.push_back(fake_micros);
+}
+
+// timer_from_next_tick: a new interval is taken by the next tick (Teensy, STM32, XIAO M0),
+// or by the running one (AVR, ESP32, RP2040)
+static void play_strict_pulses(umodular::clock::uClockClass &clock, uint32_t &next_tick,
+                               uint32_t &next_pulse, uint32_t count, uint32_t interval,
+                               bool timer_from_next_tick)
+{
+    while (count > 0) {
+        if (next_pulse <= next_tick) {
+            fake_micros = next_pulse;
+            next_pulse += interval;
+            clock.clockMe();
+            --count;
+            continue;
+        }
+        fake_micros = uclock_tick_due_us = next_tick;
+        if (timer_from_next_tick)
+            next_tick += uclock_us_interval;
+        clock.handleInternalClock();
+        if (!timer_from_next_tick)
+            next_tick += uclock_us_interval;
+    }
+}
+
+static void test_strict_mode_ticks_are_evenly_spaced()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (bool timer_from_next_tick : {false, true}) {
+        for (uint32_t ppqn : {1u, 4u, 24u, 48u}) {
+            // where the timer is when the first pulse arrives
+            for (uint32_t phase : {300u, 2600u, 5000u}) {
+                setUp();
+                output_tick_times.clear();
+                Clock clock;
+                clock.setInputPPQN(static_cast<Clock::PPQNResolution>(ppqn));
+                clock.setOnOutputPPQN(record_output_tick_time);
+                clock.setStrictExternalMode(true);
+                clock.setClockMode(Clock::EXTERNAL_CLOCK);
+                clock.init();
+                clock.start();
+                uint32_t next_pulse = 100000;
+                uint32_t next_tick = next_pulse + phase;
+                // 100 bpm, 6250us between output ticks
+                play_strict_pulses(clock, next_tick, next_pulse, ppqn * 8,
+                                   600000 / ppqn, timer_from_next_tick);
+                TEST_ASSERT_GREATER_THAN_UINT32(96 * 6, output_tick_times.size());
+                // from the third quarter on, tempo is unknown at the first one
+                for (size_t i = 96 * 2 + 1; i < output_tick_times.size(); i++)
+                    TEST_ASSERT_UINT32_WITHIN(100, 6250,
+                        output_tick_times[i] - output_tick_times[i - 1]);
+            }
+        }
+    }
+}
+
+static void pulse_while_busy(uint32_t tick)
+{
+    record_output_tick_time(tick);
+    // the next pulse arrives while the last tick of this one is being processed
+    if (tick == 3)
+        busy_clock->clockMe();
+}
+
+static void test_strict_mode_plays_a_pulse_received_while_busy()
+{
+    using Clock = umodular::clock::uClockClass;
+    output_tick_times.clear();
+    Clock clock;
+    busy_clock = &clock;
+    clock.setOnOutputPPQN(pulse_while_busy);
+    clock.setStrictExternalMode(true);
+    clock.setClockMode(Clock::EXTERNAL_CLOCK);
+    clock.init();
+    clock.start();
+    fake_micros = 100000;
+    clock.clockMe();
+    for (uint32_t i = 0; i < 3; i++) {
+        fake_micros += 5208;
+        uclock_tick_due_us = fake_micros;
+        clock.handleInternalClock();
+    }
+    // tick 4 belongs to that pulse, it doesn't wait for the next timer tick
+    TEST_ASSERT_EQUAL_UINT32(5, clock.tick);
+    TEST_ASSERT_EQUAL_UINT32(5, output_tick_times.size());
+    TEST_ASSERT_EQUAL_UINT32(3, clock.getExternalTicksRemaining());
+    TEST_ASSERT_EQUAL_UINT16(0, clock.getIntOverflowCounter());
+}
+
+static void test_leaving_strict_mode_gives_the_timer_back_to_the_tempo()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (bool to_internal : {false, true}) {
+        setUp();
+        Clock clock;
+        clock.setStrictExternalMode(true);
+        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+        clock.init();
+        clock.start();
+        uint32_t next_pulse = 100000;
+        uint32_t next_tick = next_pulse + 1000;
+        // leave it with the timer in the middle of an alignment
+        play_strict_pulses(clock, next_tick, next_pulse, 48, 25000, false);
+        clock.strict_timer_us = 3000;
+        uclock_us_interval = 3000;
+        if (to_internal)
+            clock.setClockMode(Clock::INTERNAL_CLOCK);
+        else
+            clock.setStrictExternalMode(false);
+        clock.clock_state = Clock::STARTED;
+        clock.handleInternalClock();
+        TEST_ASSERT_FLOAT_WITHIN(0.01f, 100.0f, clock.tempo);
+        TEST_ASSERT_UINT32_WITHIN(100, 6250, uclock_us_interval);
+        TEST_ASSERT_EQUAL_UINT32(0, clock.strict_timer_us);
+    }
 }
 
 static void test_external_tempo_reads_without_an_interval_buffer()
@@ -1123,6 +1248,9 @@ int main(int, char **)
     RUN_TEST(test_default_external_sync_plays_each_step_once_and_in_phase);
     RUN_TEST(test_default_external_sync_does_not_depend_on_display_buffer);
     RUN_TEST(test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_beat);
+    RUN_TEST(test_strict_mode_ticks_are_evenly_spaced);
+    RUN_TEST(test_strict_mode_plays_a_pulse_received_while_busy);
+    RUN_TEST(test_leaving_strict_mode_gives_the_timer_back_to_the_tempo);
     RUN_TEST(test_external_tempo_reads_without_an_interval_buffer);
     RUN_TEST(test_interval_buffer_smooths_tempo_and_checks_its_size);
     RUN_TEST(test_ppqn_change_keeps_position_on_long_runs);
