@@ -146,6 +146,7 @@ class uClockClass {
                 // alloc once and forever policy
                 tracks = new TRACK_SLOT[track_slots_size];
                 onStepGlobalCallback = callback;
+                step_seq_hook = stepSeqHook;
             }
         }
         // extended stepSeq multitrack support for setOnStep
@@ -155,6 +156,7 @@ class uClockClass {
                 // alloc once and forever policy
                 tracks = new TRACK_SLOT[track_slots_size];
                 onStepMultiCallback = callback;
+                step_seq_hook = stepSeqHook;
             }
         }
 
@@ -209,7 +211,7 @@ class uClockClass {
         // for smooth slave tempo calculate display you should raise the
         // buffer_size of ext_interval_buffer in between 64 to 128. 254 max size.
         // note: this doesn't impact on sync time, only display time getTempo()
-        // if you dont want to use it, it is default set it to 1 for memory save
+        // if you dont call it, getTempo() reads the last interval and no memory is used
         void setExtIntervalBuffer(size_t buffer_size);
 
         // todo!
@@ -286,6 +288,19 @@ class uClockClass {
         float inline constrainBpm(float bpm);
         void calculateReferencedata();
 
+        // Optional features, you only pay for what you use: the clock core reaches
+        // them only by these hooks, and only their own setters install the hooks.
+        // A sketch that never calls the setter gets the feature removed at link time.
+        // Never call an optional feature directly from the clock core.
+        static void (*step_seq_hook)(uClockClass &clock);               // setOnStep()
+        static bool (*shuffle_hook)(uClockClass &clock, uint8_t track); // setShuffle()
+        static void (*sync_hook)(uClockClass &clock);                   // setOnSync()
+        static bool (*strict_tick_hook)(uClockClass &clock);            // setStrictExternalMode()
+        static void (*strict_pulse_hook)(uClockClass &clock);           // setStrictExternalMode()
+        static void (*phase_slew_hook)(uClockClass &clock);             // syncInternalClockToBeat()
+        static uint32_t (*ext_average_hook)(uClockClass &clock);        // setExtIntervalBuffer()
+        static void stepSeqHook(uClockClass &clock);
+
         // callbacks
         void (*onOutputPPQNCallback)(uint32_t tick) = nullptr;
         void (*onOutputPPQNEndCallback)(uint32_t tick) = nullptr;
@@ -343,11 +358,13 @@ class uClockClass {
         volatile ClockMode clock_mode = INTERNAL_CLOCK;
         uint32_t start_timer = 0;
         bool strict_external_mode = false;
-        volatile uint32_t last_internal_tick_us = 0;
-        volatile int32_t internal_phase_correction_us = 0;
-        volatile int32_t internal_phase_correction_remaining_us = 0;
-        volatile uint16_t internal_phase_slew_ticks_remaining = 0;
-        bool internal_phase_timer_adjusted = false;
+        // syncInternalClockToBeat() state. Only one clock can own the timer: static and
+        // not volatile, so it takes no memory if not used. Access it under ATOMIC.
+        static uint32_t last_internal_tick_us;
+        static int32_t internal_phase_correction_us;
+        static int32_t internal_phase_correction_remaining_us;
+        static uint16_t internal_phase_slew_ticks_remaining;
+        static bool internal_phase_timer_adjusted;
 
         // output and internal counters, ticks and references
         volatile uint32_t tick = 0;
@@ -358,11 +375,11 @@ class uClockClass {
 
         // external clock control
         volatile uint32_t ext_clock_us = 0;
-        uint32_t ext_clock_timestamp = 0;
-        bool ext_clock_timestamp_valid = false;
+        // only for platforms with a better clock than micros(), static for the same reason
+        static uint32_t ext_clock_timestamp;
+        static bool ext_clock_timestamp_valid;
         volatile uint32_t ext_clock_tick = 0;
         volatile uint32_t ext_interval = 0;
-        volatile float external_tempo = tempo;
         uint8_t phase_lock_quarters = 1;
         volatile uint16_t external_ticks_remaining = 0;
         volatile bool external_clock_stalled = false;
@@ -391,6 +408,12 @@ class uClockClass {
                      uint32_t platform_timestamp,
                      bool platform_timestamp_valid);
         void updateExternalTempo(uint32_t interval);
+        void setExternalTempo(uint32_t interval);
+        bool strictTick();
+        void strictPulse();
+        void onSyncTick();
+        void phaseSlewTick();
+        uint32_t averageExternalInterval();
         void acceptExternalInterval(uint32_t interval);
         void alignCounters(uint32_t output_tick);
         void runTickOnPulse();
@@ -402,7 +425,7 @@ class uClockClass {
         // main stepseq tick processor
         void stepSeqTick();
         // stepseq shuffle processor
-        bool inline processShuffle(uint8_t track = 0);
+        bool processShuffle(uint8_t track = 0);
         TRACK_SLOT * tracks = nullptr;
         size_t track_slots_size = 0;
 

@@ -648,6 +648,28 @@ Complete examples are available in the `examples/` directory:
 
 ## Technical Details
 
+### Memory Usage
+
+You only pay for the features you use, there is nothing to configure. Optional features are linked into your sketch only if you call the function that sets them up, everything else is removed at build time.
+
+Measured on an Arduino Nano, with Arduino IDE default options:
+
+| Feature | Used when you call | Flash | RAM | Heap |
+|---------|--------------------|-------|-----|------|
+| Internal and external clock, `setOnOutputPPQN()` | always | 4944 | 98 | - |
+| Step sequencer | `setOnStep()` | +1532 | +12 | 31 per track |
+| Shuffle | `setShuffle()` | +832 | +4 | - |
+| Sync outputs | `setOnSync()` | +1500 | +12 | 14 per output |
+| Strict external mode | `setStrictExternalMode()` | +2214 | +4 | - |
+| Sync internal clock to a beat | `syncInternalClockToBeat()` | +1022 | +13 | - |
+| Smooth external tempo reading | `setExtIntervalBuffer()` | +1594 | +12 | 4 per interval + 2 |
+
+Around 600 bytes of flash and 10 bytes of RAM are the memory allocator, shared by step sequencer, sync outputs and interval buffer, so using them together takes less than the sum.
+
+Tips for small boards:
+- Call these functions only if you need them. An unused `setStrictExternalMode(false)` still links the feature.
+- Without LTO (some third party AVR cores have it disabled by default) flash is still reduced, but RAM is not. Enable it on your board menu if available.
+
 ### Concurrency Safety
 
 uClock operates at interruption or thread(when avaliable) level, wich means your microcontroller will be executing uClock callbacks processing detached from your main `loop()` code, that creates a concurrency programming context where you need to properly protect read and write access to any shared resource between uClock callback code and `loop()` code.
