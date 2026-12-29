@@ -98,6 +98,11 @@
     {
         return current_timestamp - previous_timestamp;
     }
+
+    // same clock as observed_at_us, no need to measure each interval twice
+    #if !defined(UCLOCK_EXTERNAL_CLOCK_USE_MICROS)
+        #define UCLOCK_EXTERNAL_CLOCK_USE_MICROS
+    #endif
 #endif
 
 //
@@ -137,6 +142,23 @@ static inline uint32_t clock_diff(uint32_t old_clock, uint32_t new_clock)
     }
 }
 
+// see uClock.h, installed by the setters of each optional feature
+void (*uClockClass::step_seq_hook)(uClockClass &clock) = nullptr;
+bool (*uClockClass::shuffle_hook)(uClockClass &clock, uint8_t track) = nullptr;
+void (*uClockClass::sync_hook)(uClockClass &clock) = nullptr;
+bool (*uClockClass::strict_tick_hook)(uClockClass &clock) = nullptr;
+void (*uClockClass::strict_pulse_hook)(uClockClass &clock) = nullptr;
+void (*uClockClass::phase_slew_hook)(uClockClass &clock) = nullptr;
+uint32_t (*uClockClass::ext_average_hook)(uClockClass &clock) = nullptr;
+
+uint32_t uClockClass::last_internal_tick_us = 0;
+int32_t uClockClass::internal_phase_correction_us = 0;
+int32_t uClockClass::internal_phase_correction_remaining_us = 0;
+uint16_t uClockClass::internal_phase_slew_ticks_remaining = 0;
+bool uClockClass::internal_phase_timer_adjusted = false;
+uint32_t uClockClass::ext_clock_timestamp = 0;
+bool uClockClass::ext_clock_timestamp_valid = false;
+
 uClockClass::uClockClass()
 {
 #if defined(ARDUINO_ARCH_ESP32) || defined(ESP32)
@@ -149,13 +171,14 @@ uClockClass::uClockClass()
 
 uClockClass::~uClockClass()
 {
-    if (sync_callbacks)
+    // no hook, nothing was allocated
+    if (sync_hook)
         delete[] sync_callbacks;
 
-    if (ext_interval_buffer)
+    if (ext_average_hook)
         delete[] ext_interval_buffer;
 
-    if (tracks)
+    if (step_seq_hook)
         delete[] tracks;
 
     #ifdef UCLOCK_ENABLE_TRACE
@@ -165,9 +188,6 @@ uClockClass::~uClockClass()
 
 void uClockClass::init()
 {
-    if (ext_interval_buffer == nullptr)
-        setExtIntervalBuffer(1);
-
     // initialize reference data
     calculateReferencedata();
     // initialize hardware timer
@@ -178,9 +198,6 @@ void uClockClass::init()
 
 void uClockClass::handleInternalClock()
 {
-    static uint32_t counter = 0;
-    static uint32_t sync_interval = 0;
-
     // for debug usage while developing any application under uClock
     ++int_overflow_counter;
 
@@ -197,18 +214,8 @@ void uClockClass::handleInternalClock()
         return;
     }
 
-    if (clock_mode == EXTERNAL_CLOCK && strict_external_mode && external_ticks_remaining == 0) {
-        if (
-            !external_clock_stalled
-            && ext_clock_us > 0
-            && clock_diff(ext_clock_us, micros()) > getExternalClockStallTimeout()
-        ) {
-            external_clock_stalled = true;
-            #ifdef UCLOCK_ENABLE_TRACE
-                traceEvent(TRACE_EXTERNAL_STALLED, UINT8_MAX, 0, 0, 0, -1,
-                    clock_diff(ext_clock_us, micros()));
-            #endif
-        }
+    if (strict_tick_hook && clock_mode == EXTERNAL_CLOCK && strict_external_mode
+        && !strict_tick_hook(*this)) {
         --int_overflow_counter;
         return;
     }
@@ -217,7 +224,7 @@ void uClockClass::handleInternalClock()
 
     // tick phase lock and external tempo match for EXTERNAL_CLOCK mode
     if (clock_mode == EXTERNAL_CLOCK && !strict_external_mode) {
-        int64_t phase_error = (int64_t)int_clock_tick - (int64_t)ext_clock_tick;
+        int32_t phase_error = (int32_t)(int_clock_tick - ext_clock_tick);
 
         // Tick Phase-lock
         // at the start of a pulse group 0 (just before its pulse) or -1 (just after) is in phase
@@ -227,7 +234,7 @@ void uClockClass::handleInternalClock()
             #ifdef UCLOCK_ENABLE_TRACE
                 if (!trace_phase_error_active) {
                     traceEvent(TRACE_PHASE_ERROR, UINT8_MAX, 0, 0, 0, -1,
-                            (int32_t)phase_error);
+                            phase_error);
                     trace_phase_error_active = true;
                 }
             #endif
@@ -240,7 +247,7 @@ void uClockClass::handleInternalClock()
                 && ((ext_clock_tick - 1) * mod_clock_ref) % ((uint32_t)output_ppqn * phase_lock_quarters) == 0) {
                 #ifdef UCLOCK_ENABLE_TRACE
                     traceEvent(TRACE_PHASE_LOCK, UINT8_MAX, 0, 0, 0, -1,
-                           (int32_t)phase_error);
+                           phase_error);
                     trace_phase_error_active = false;
                 #endif
                 phase_locked_tick = ext_clock_tick;
@@ -254,8 +261,8 @@ void uClockClass::handleInternalClock()
 
         // once per input pulse group, before int_clock_tick advances
         if (last_accepted_external_interval > 0 && group_start) {
-            counter = last_accepted_external_interval;
-            sync_interval = clock_diff(ext_clock_us, micros());
+            uint32_t counter = last_accepted_external_interval;
+            uint32_t sync_interval = clock_diff(ext_clock_us, micros());
 
             // phase-multiplier interval
             if (int_clock_tick < ext_clock_tick) {
@@ -264,7 +271,7 @@ void uClockClass::handleInternalClock()
                 counter += ((counter - sync_interval) * PHASE_FACTOR) >> 8;
             }
 
-            external_tempo = constrainBpm(freqToBpm(counter));
+            float external_tempo = constrainBpm(freqToBpm(counter));
             if (external_tempo != tempo) {
                 #ifdef UCLOCK_ENABLE_TRACE
                     traceEvent(TRACE_TEMPO_CHANGE, UINT8_MAX, 0, 0, 0, -1,
@@ -286,22 +293,13 @@ void uClockClass::handleInternalClock()
     ++mod_clock_counter;
 
     // sync callbacks
-    for (uint8_t i = 0; i < sync_callback_size; i++) {
-        if (sync_callbacks[i].mod_counter >= sync_callbacks[i].sync_ref)
-            sync_callbacks[i].mod_counter = 0;
-        if (sync_callbacks[i].mod_counter == 0) {
-            if (sync_callbacks[i].callback)
-                sync_callbacks[i].callback(sync_callbacks[i].tick);
-            // tick sync callback
-            ++sync_callbacks[i].tick;
-        }
-        ++sync_callbacks[i].mod_counter;
-    }
+    if (sync_hook)
+        sync_hook(*this);
 
     // StepSeq extension: step callback to support 16th old school style sequencers
     // with builtin shuffle - process onStepCallback()
-    if (tracks)
-        stepSeqTick();
+    if (step_seq_hook && tracks)
+        step_seq_hook(*this);
 
     // main PPQNCallback
     if (onOutputPPQNCallback)
@@ -313,38 +311,14 @@ void uClockClass::handleInternalClock()
     // internal ticking
     ++tick;
 
-    if (clock_mode == EXTERNAL_CLOCK && strict_external_mode &&
+    if (strict_tick_hook && clock_mode == EXTERNAL_CLOCK && strict_external_mode &&
         external_ticks_remaining > 0) {
         ATOMIC(--external_ticks_remaining)
     }
 
-    if (clock_mode == INTERNAL_CLOCK) {
-        uint32_t base_interval = bpmToMicroSeconds(tempo);
-        if (internal_phase_slew_ticks_remaining > 0) {
-            int32_t adjustment = internal_phase_correction_remaining_us /
-                (int32_t)internal_phase_slew_ticks_remaining;
-            if (adjustment == 0 && internal_phase_correction_remaining_us != 0)
-                adjustment = internal_phase_correction_remaining_us > 0 ? 1 : -1;
-
-            int32_t adjusted_interval = (int32_t)base_interval + adjustment;
-            int32_t minimum_interval = (int32_t)base_interval / 2;
-            int32_t maximum_interval = (int32_t)base_interval +
-                (int32_t)base_interval / 2;
-            if (adjusted_interval < minimum_interval)
-                adjusted_interval = minimum_interval;
-            else if (adjusted_interval > maximum_interval)
-                adjusted_interval = maximum_interval;
-
-            adjustment = adjusted_interval - (int32_t)base_interval;
-            internal_phase_correction_remaining_us -= adjustment;
-            --internal_phase_slew_ticks_remaining;
-            setTimer((uint32_t)adjusted_interval);
-            internal_phase_timer_adjusted = true;
-        } else if (internal_phase_timer_adjusted) {
-            setTimer(base_interval);
-            internal_phase_timer_adjusted = false;
-        }
-    }
+    // syncInternalClockToBeat() correction
+    if (phase_slew_hook && clock_mode == INTERNAL_CLOCK)
+        phase_slew_hook(*this);
 
     // for debug usage while developing any application under uClock
     --int_overflow_counter;
@@ -411,79 +385,9 @@ void uClockClass::handleExternalClock(uint32_t observed_at_us,
         #endif
     #endif
 
-    if (strict_external_mode &&
+    if (strict_pulse_hook && strict_external_mode &&
         (clock_state == STARTING || clock_state == SYNCING || clock_state == STARTED)) {
-        bool discontinuity = last_accepted_external_interval > 0 &&
-            ext_interval > getExternalClockStallTimeout();
-        if (discontinuity) {
-            for (uint8_t i = 0; i < ext_interval_buffer_size; i++)
-                ext_interval_buffer[i] = 0;
-            ext_interval_idx = 0;
-            if (!external_clock_stalled) {
-                external_clock_stalled = true;
-                #ifdef UCLOCK_ENABLE_TRACE
-                    traceEvent(TRACE_EXTERNAL_STALLED, UINT8_MAX, 0, 0, 0, -1,
-                           ext_interval);
-                #endif
-            }
-        }
-
-        if (external_clock_stalled) {
-            external_clock_stalled = false;
-            #ifdef UCLOCK_ENABLE_TRACE
-                traceEvent(TRACE_EXTERNAL_RESUMED, UINT8_MAX, 0, 0, 0, -1,
-                       ext_interval);
-            #endif
-        }
-
-        if (!discontinuity)
-            updateExternalTempo(ext_interval);
-
-        if (clock_state != STARTED)
-            clock_state = STARTED;
-
-        uint16_t low_ppqn_target_ticks = mod_clock_ref;
-        if (input_ppqn < PPQN_24 && mod_clock_ref > 0) {
-            uint16_t phase = tick % mod_clock_ref;
-            if (phase > 0) {
-                low_ppqn_target_ticks = phase <= mod_clock_ref / 2
-                    ? mod_clock_ref - phase
-                    : (mod_clock_ref * 2) - phase;
-                #ifdef UCLOCK_ENABLE_TRACE
-                    traceEvent(TRACE_PHASE_LOCK, UINT8_MAX, 0, 0, 0, -1,
-                           (int32_t)low_ppqn_target_ticks - mod_clock_ref);
-                #endif
-            }
-
-            uint32_t minimum_interval = 60000000UL / input_ppqn / MAX_BPM;
-            uint32_t maximum_interval = 60000000UL / input_ppqn / MIN_BPM;
-            uint32_t input_interval = ext_interval >= minimum_interval &&
-                ext_interval <= maximum_interval
-                ? ext_interval
-                : bpmToMicroSeconds(tempo) * mod_clock_ref;
-            setTimer(input_interval / low_ppqn_target_ticks);
-        }
-
-        #ifdef UCLOCK_ENABLE_TRACE
-            uint16_t pending_count = external_ticks_remaining;
-        #endif
-        // clockMe() already holds the lock here
-        if (input_ppqn < PPQN_24) {
-            external_ticks_remaining = low_ppqn_target_ticks;
-        } else {
-            uint32_t authorized_ticks = (uint32_t)external_ticks_remaining +
-                mod_clock_ref;
-            external_ticks_remaining = authorized_ticks > UINT16_MAX
-                ? UINT16_MAX
-                : (uint16_t)authorized_ticks;
-        }
-        #ifdef UCLOCK_ENABLE_TRACE
-            if (pending_count > 0)
-                traceEvent(TRACE_EXTERNAL_CATCH_UP, UINT8_MAX, 0, 0, 0, -1,
-                        pending_count);
-        #endif
-        tick_on_pulse = true;
-
+        strict_pulse_hook(*this);
         --ext_overflow_counter;
         return;
     }
@@ -498,7 +402,7 @@ void uClockClass::handleExternalClock(uint32_t observed_at_us,
             break;
         case SYNCING:
             if (--start_sync_counter == 0) {
-                int64_t phase_error = (int64_t)int_clock_tick - (int64_t)ext_clock_tick;
+                int32_t phase_error = (int32_t)(int_clock_tick - ext_clock_tick);
                 if (phase_error > 1 || phase_error < -1)
                     alignCounters((ext_clock_tick - 1) * mod_clock_ref);
                 clock_state = STARTED;
@@ -551,9 +455,11 @@ void uClockClass::acceptExternalInterval(uint32_t interval)
     external_gap = false;
     last_accepted_external_interval = interval;
     // getTempo() smooth reads only, doesn't affect sync
-    ext_interval_buffer[ext_interval_idx] = interval;
-    if (++ext_interval_idx >= ext_interval_buffer_size)
-        ext_interval_idx = 0;
+    if (ext_average_hook && ext_interval_buffer != nullptr) {
+        ext_interval_buffer[ext_interval_idx] = interval;
+        if (++ext_interval_idx >= ext_interval_buffer_size)
+            ext_interval_idx = 0;
+    }
 }
 
 // place every counter as if the clock had just played up to output_tick:
@@ -563,11 +469,11 @@ void uClockClass::alignCounters(uint32_t output_tick)
     tick = output_tick;
     mod_clock_counter = output_tick % mod_clock_ref;
     int_clock_tick = (output_tick + mod_clock_ref - 1) / mod_clock_ref;
-    for (uint8_t i = 0; i < sync_callback_size; i++) {
+    for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++) {
         sync_callbacks[i].mod_counter = output_tick % sync_callbacks[i].sync_ref;
         sync_callbacks[i].tick = (output_tick + sync_callbacks[i].sync_ref - 1) / sync_callbacks[i].sync_ref;
     }
-    for (uint8_t track = 0; track < track_slots_size; track++) {
+    for (uint8_t track = 0; step_seq_hook && track < track_slots_size; track++) {
         tracks[track].mod_step_counter = output_tick % mod_step_ref;
         tracks[track].step_counter = (output_tick + mod_step_ref - 1) / mod_step_ref;
         tracks[track].shuffle.current_shff_valid = false;
@@ -577,9 +483,107 @@ void uClockClass::alignCounters(uint32_t output_tick)
     }
 }
 
+// one tick is due: is it covered by a pulse already received?
+bool uClockClass::strictTick()
+{
+    if (external_ticks_remaining > 0)
+        return true;
+
+    if (
+        !external_clock_stalled
+        && ext_clock_us > 0
+        && clock_diff(ext_clock_us, micros()) > getExternalClockStallTimeout()
+    ) {
+        external_clock_stalled = true;
+        #ifdef UCLOCK_ENABLE_TRACE
+            traceEvent(TRACE_EXTERNAL_STALLED, UINT8_MAX, 0, 0, 0, -1,
+                clock_diff(ext_clock_us, micros()));
+        #endif
+    }
+    return false;
+}
+
+void uClockClass::strictPulse()
+{
+    bool discontinuity = last_accepted_external_interval > 0 &&
+        ext_interval > getExternalClockStallTimeout();
+    if (discontinuity) {
+        for (uint8_t i = 0; i < ext_interval_buffer_size; i++)
+            ext_interval_buffer[i] = 0;
+        ext_interval_idx = 0;
+        if (!external_clock_stalled) {
+            external_clock_stalled = true;
+            #ifdef UCLOCK_ENABLE_TRACE
+                traceEvent(TRACE_EXTERNAL_STALLED, UINT8_MAX, 0, 0, 0, -1,
+                       ext_interval);
+            #endif
+        }
+    }
+
+    if (external_clock_stalled) {
+        external_clock_stalled = false;
+        #ifdef UCLOCK_ENABLE_TRACE
+            traceEvent(TRACE_EXTERNAL_RESUMED, UINT8_MAX, 0, 0, 0, -1,
+                   ext_interval);
+        #endif
+    }
+
+    if (!discontinuity)
+        updateExternalTempo(ext_interval);
+
+    if (clock_state != STARTED)
+        clock_state = STARTED;
+
+    uint16_t low_ppqn_target_ticks = mod_clock_ref;
+    if (input_ppqn < PPQN_24 && mod_clock_ref > 0) {
+        uint16_t phase = tick % mod_clock_ref;
+        if (phase > 0) {
+            low_ppqn_target_ticks = phase <= mod_clock_ref / 2
+                ? mod_clock_ref - phase
+                : (mod_clock_ref * 2) - phase;
+            #ifdef UCLOCK_ENABLE_TRACE
+                traceEvent(TRACE_PHASE_LOCK, UINT8_MAX, 0, 0, 0, -1,
+                       (int32_t)low_ppqn_target_ticks - mod_clock_ref);
+            #endif
+        }
+
+        uint32_t minimum_interval = 60000000UL / input_ppqn / MAX_BPM;
+        uint32_t maximum_interval = 60000000UL / input_ppqn / MIN_BPM;
+        uint32_t input_interval = ext_interval >= minimum_interval &&
+            ext_interval <= maximum_interval
+            ? ext_interval
+            : bpmToMicroSeconds(tempo) * mod_clock_ref;
+        setTimer(input_interval / low_ppqn_target_ticks);
+    }
+
+    #ifdef UCLOCK_ENABLE_TRACE
+        uint16_t pending_count = external_ticks_remaining;
+    #endif
+    // clockMe() already holds the lock here
+    if (input_ppqn < PPQN_24) {
+        external_ticks_remaining = low_ppqn_target_ticks;
+    } else {
+        uint32_t authorized_ticks = (uint32_t)external_ticks_remaining +
+            mod_clock_ref;
+        external_ticks_remaining = authorized_ticks > UINT16_MAX
+            ? UINT16_MAX
+            : (uint16_t)authorized_ticks;
+    }
+    #ifdef UCLOCK_ENABLE_TRACE
+        if (pending_count > 0)
+            traceEvent(TRACE_EXTERNAL_CATCH_UP, UINT8_MAX, 0, 0, 0, -1,
+                    pending_count);
+    #endif
+    tick_on_pulse = true;
+}
+
 void uClockClass::setStrictExternalMode(bool strict) 
 {
-    strict_external_mode = strict;
+    ATOMIC(
+        strict_tick_hook = [](uClockClass &clock) { return clock.strictTick(); };
+        strict_pulse_hook = [](uClockClass &clock) { clock.strictPulse(); };
+        strict_external_mode = strict;
+    )
 }
 bool uClockClass::isStrictExternalMode() 
 {
@@ -603,6 +607,11 @@ void uClockClass::updateExternalTempo(uint32_t interval)
         return;
 
     last_accepted_external_interval = interval;
+    if (ext_interval_buffer == nullptr) {
+        setExternalTempo(interval);
+        return;
+    }
+
     ext_interval_buffer[ext_interval_idx] = interval;
     if (++ext_interval_idx >= ext_interval_buffer_size)
         ext_interval_idx = 0;
@@ -635,7 +644,12 @@ void uClockClass::updateExternalTempo(uint32_t interval)
         total -= maximum;
         count -= 2;
     }
-    external_tempo = constrainBpm(freqToBpm(total / count));
+    setExternalTempo(total / count);
+}
+
+void uClockClass::setExternalTempo(uint32_t interval)
+{
+    float external_tempo = constrainBpm(freqToBpm(interval));
     if (external_tempo != tempo) {
         #ifdef UCLOCK_ENABLE_TRACE
             traceEvent(TRACE_TEMPO_CHANGE, UINT8_MAX, 0, 0, 0, -1,
@@ -705,7 +719,7 @@ void uClockClass::setClockMode(ClockMode tempo_mode)
             external_ticks_remaining = 0;
             external_clock_stalled = false;
             ext_interval_idx = 0;
-            if (ext_interval_buffer != nullptr) {
+            if (ext_average_hook && ext_interval_buffer != nullptr) {
                 for (uint8_t i = 0; i < ext_interval_buffer_size; i++)
                     ext_interval_buffer[i] = 0;
             }
@@ -749,17 +763,22 @@ uint32_t uClockClass::getTickDueMicros()
     #endif
 }
 
+void uClockClass::stepSeqHook(uClockClass &clock)
+{
+    clock.stepSeqTick();
+}
+
 void uClockClass::stepSeqTick()
 {
     for (uint8_t track=0; track < track_slots_size; track++) {
         bool stepProcess = false;
         if (tracks[track].mod_step_counter >= mod_step_ref)
             tracks[track].mod_step_counter = 0;
-        if (!tracks[track].shuffle.tmplt.active) {
+        if (!shuffle_hook || !tracks[track].shuffle.tmplt.active) {
             if (tracks[track].mod_step_counter == 0
                 && int32_t(uint32_t(tracks[track].step_counter * mod_step_ref) - tick) <= 0)
                 stepProcess = true;
-        } else if (processShuffle(track)) {
+        } else if (shuffle_hook(*this, track)) {
             stepProcess = true;
         }
 
@@ -811,6 +830,7 @@ void uClockClass::setShuffle(bool active, uint8_t track)
             #ifdef UCLOCK_ENABLE_TRACE
                 bool previous = tracks[track].shuffle.tmplt.active;
             #endif
+            shuffle_hook = [](uClockClass &clock, uint8_t track) { return clock.processShuffle(track); };
             tracks[track].shuffle.tmplt.active = active;
             tracks[track].shuffle.current_shff_valid = false;
             tracks[track].shuffle.previous_shff = 0;
@@ -922,7 +942,7 @@ int8_t uClockClass::getShuffleOffset(uint32_t step, uint8_t track)
     return tracks[track].shuffle.tmplt.step[step % tracks[track].shuffle.tmplt.size];
 }
 
-bool inline uClockClass::processShuffle(uint8_t track)
+bool uClockClass::processShuffle(uint8_t track)
 {
     if (tracks == nullptr)
         return false;
@@ -988,7 +1008,7 @@ void uClockClass::calculateReferencedata()
     mod_clock_ref = output_ppqn / input_ppqn;
     mod_step_ref = output_ppqn / 4;
     // sync callback references update
-    for (uint8_t i = 0; i < sync_callback_size; i++)
+    for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++)
         sync_callbacks[i].sync_ref = output_ppqn / sync_callbacks[i].resolution;
 }
 
@@ -1003,7 +1023,9 @@ void uClockClass::setOutputPPQN(PPQNResolution resolution)
         return;
 
     ATOMIC(
-        uint32_t position = (uint32_t)((uint64_t)tick * resolution / output_ppqn);
+        // quarters and remainder apart, so it fits 32 bits
+        uint32_t position = tick / output_ppqn * resolution +
+            tick % output_ppqn * resolution / output_ppqn;
         output_ppqn = resolution;
         calculateReferencedata();
         if (position > 0)
@@ -1042,8 +1064,24 @@ void uClockClass::setOnSync(PPQNResolution resolution, void (*callback)(uint32_t
         new_sync_callbacks[sync_callback_size].tick = (tick + sync_ref - 1) / sync_ref;
         sync_callbacks = new_sync_callbacks;
         ++sync_callback_size;
+        sync_hook = [](uClockClass &clock) { clock.onSyncTick(); };
     )
     delete[] old_sync_callbacks;
+}
+
+void uClockClass::onSyncTick()
+{
+    for (uint8_t i = 0; i < sync_callback_size; i++) {
+        if (sync_callbacks[i].mod_counter >= sync_callbacks[i].sync_ref)
+            sync_callbacks[i].mod_counter = 0;
+        if (sync_callbacks[i].mod_counter == 0) {
+            if (sync_callbacks[i].callback)
+                sync_callbacks[i].callback(sync_callbacks[i].tick);
+            // tick sync callback
+            ++sync_callbacks[i].tick;
+        }
+        ++sync_callbacks[i].mod_counter;
+    }
 }
 
 void uClockClass::setTempo(float bpm)
@@ -1062,31 +1100,48 @@ void uClockClass::setTempo(float bpm)
 float uClockClass::getTempo()
 {
     if (clock_mode == EXTERNAL_CLOCK) {
-        uint64_t acc = 0;
-        uint8_t valid_buffer_size = 0;
-        for (uint8_t i=0; i < ext_interval_buffer_size; i++) {
-            if (ext_interval_buffer[i] > 0) {
-                ATOMIC(acc += ext_interval_buffer[i])
-                ++valid_buffer_size;
-            }
+        uint32_t interval = 0;
+        if (ext_average_hook && ext_interval_buffer != nullptr) {
+            interval = ext_average_hook(*this);
+        } else {
+            ATOMIC(interval = last_accepted_external_interval)
         }
-        if (acc == 0)
-            return tempo;
-        return constrainBpm(freqToBpm(acc / valid_buffer_size));
+        if (interval > 0)
+            return constrainBpm(freqToBpm(interval));
     }
     return tempo;
 }
 
+uint32_t uClockClass::averageExternalInterval()
+{
+    uint64_t acc = 0;
+    uint8_t valid_buffer_size = 0;
+    for (uint8_t i=0; i < ext_interval_buffer_size; i++) {
+        if (ext_interval_buffer[i] > 0) {
+            ATOMIC(acc += ext_interval_buffer[i])
+            ++valid_buffer_size;
+        }
+    }
+    return valid_buffer_size > 0 ? acc / valid_buffer_size : 0;
+}
+
 bool uClockClass::syncInternalClockToBeat(uint32_t observed_at_us)
 {
+    uint32_t last_tick_us = 0;
+    uint32_t last_tick = 0;
+    ATOMIC(
+        phase_slew_hook = [](uClockClass &clock) { clock.phaseSlewTick(); };
+        last_tick_us = last_internal_tick_us;
+        last_tick = tick > 0 ? tick - 1 : 0;
+    )
+
     if (clock_mode != INTERNAL_CLOCK || clock_state != STARTED ||
-        last_internal_tick_us == 0 || output_ppqn == 0)
+        last_tick_us == 0 || output_ppqn == 0)
         return false;
 
     uint32_t tick_interval = bpmToMicroSeconds(tempo);
     uint32_t beat_interval = tick_interval * output_ppqn;
-    uint32_t last_tick = tick > 0 ? tick - 1 : 0;
-    uint32_t elapsed = clock_diff(last_internal_tick_us, observed_at_us);
+    uint32_t elapsed = clock_diff(last_tick_us, observed_at_us);
     uint32_t phase_us = ((last_tick % output_ppqn) * tick_interval + elapsed) %
         beat_interval;
     int32_t correction = phase_us <= beat_interval / 2
@@ -1099,6 +1154,40 @@ bool uClockClass::syncInternalClockToBeat(uint32_t observed_at_us)
         internal_phase_slew_ticks_remaining = output_ppqn;
     )
     return true;
+}
+
+// spread the correction over the next ticks
+void uClockClass::phaseSlewTick()
+{
+    if (internal_phase_slew_ticks_remaining == 0 && !internal_phase_timer_adjusted)
+        return;
+
+    uint32_t base_interval = bpmToMicroSeconds(tempo);
+    if (internal_phase_slew_ticks_remaining == 0) {
+        setTimer(base_interval);
+        internal_phase_timer_adjusted = false;
+        return;
+    }
+
+    int32_t adjustment = internal_phase_correction_remaining_us /
+        (int32_t)internal_phase_slew_ticks_remaining;
+    if (adjustment == 0 && internal_phase_correction_remaining_us != 0)
+        adjustment = internal_phase_correction_remaining_us > 0 ? 1 : -1;
+
+    int32_t adjusted_interval = (int32_t)base_interval + adjustment;
+    int32_t minimum_interval = (int32_t)base_interval / 2;
+    int32_t maximum_interval = (int32_t)base_interval +
+        (int32_t)base_interval / 2;
+    if (adjusted_interval < minimum_interval)
+        adjusted_interval = minimum_interval;
+    else if (adjusted_interval > maximum_interval)
+        adjusted_interval = maximum_interval;
+
+    adjustment = adjusted_interval - (int32_t)base_interval;
+    internal_phase_correction_remaining_us -= adjustment;
+    --internal_phase_slew_ticks_remaining;
+    setTimer((uint32_t)adjusted_interval);
+    internal_phase_timer_adjusted = true;
 }
 
 int32_t uClockClass::getInternalPhaseCorrectionUs()
@@ -1128,15 +1217,21 @@ float inline uClockClass::constrainBpm(float bpm)
 
 void uClockClass::setExtIntervalBuffer(size_t buffer_size)
 {
-    if (ext_interval_buffer != nullptr)
+    if (ext_interval_buffer != nullptr || buffer_size == 0)
         return;
+    if (buffer_size > 254)
+        buffer_size = 254;
 
     // alloc once and forever policy
-    ext_interval_buffer_size = buffer_size;
-    ext_interval_buffer = new uint32_t[ext_interval_buffer_size];
+    uint32_t * buffer = new uint32_t[buffer_size];
+    for (uint8_t i=0; i < buffer_size; i++)
+        buffer[i] = 0;
 
-    for (uint8_t i=0; i < ext_interval_buffer_size; i++)
-        ext_interval_buffer[i] = 0;
+    ATOMIC(
+        ext_interval_buffer = buffer;
+        ext_interval_buffer_size = buffer_size;
+        ext_average_hook = [](uClockClass &clock) { return clock.averageExternalInterval(); };
+    )
 }
 
 void uClockClass::setPhaseLockQuartersCount(uint8_t count)
@@ -1180,20 +1275,22 @@ void uClockClass::resetCounters()
     tick_on_pulse = false;
     last_accepted_external_interval = 0;
     last_internal_tick_us = 0;
-    internal_phase_correction_us = 0;
-    internal_phase_correction_remaining_us = 0;
-    internal_phase_slew_ticks_remaining = 0;
-    internal_phase_timer_adjusted = false;
+    if (phase_slew_hook) {
+        internal_phase_correction_us = 0;
+        internal_phase_correction_remaining_us = 0;
+        internal_phase_slew_ticks_remaining = 0;
+        internal_phase_timer_adjusted = false;
+    }
     //ext_interval_idx = 0;
 
     // sync output counters
-    for (uint8_t i = 0; i < sync_callback_size; i++) {
+    for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++) {
         sync_callbacks[i].mod_counter = 0;
         sync_callbacks[i].tick = 0;
     }
 
     // stepseq counters
-    for (uint8_t track=0; track < track_slots_size; track++) {
+    for (uint8_t track=0; step_seq_hook && track < track_slots_size; track++) {
         tracks[track].step_counter = 0;
         tracks[track].mod_step_counter = 0;
         tracks[track].shuffle.current_shff_valid = false;
@@ -1203,7 +1300,7 @@ void uClockClass::resetCounters()
     }
 
     // external bpm read buffer
-    for (uint8_t i=0; i < ext_interval_buffer_size; i++)
+    for (uint8_t i=0; ext_average_hook && i < ext_interval_buffer_size; i++)
        ext_interval_buffer[i] = 0;
 }
 

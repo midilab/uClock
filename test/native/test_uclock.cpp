@@ -211,6 +211,65 @@ static void test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_
     assert_steps_in_order();
 }
 
+static void test_external_tempo_reads_without_an_interval_buffer()
+{
+    for (bool strict : {false, true}) {
+        setUp();
+        umodular::clock::uClockClass clock;
+        clock.setStrictExternalMode(strict);
+        clock.setClockMode(umodular::clock::uClockClass::EXTERNAL_CLOCK);
+        clock.init();
+        TEST_ASSERT_NULL(clock.ext_interval_buffer);
+        fake_micros = 1000;
+        clock.start();
+        for (uint32_t i = 0; i < 24; i++) {
+            fake_micros += 20833;
+            clock.clockMe();
+        }
+        TEST_ASSERT_FLOAT_WITHIN(0.01f, 120.0f, clock.getTempo());
+        for (uint32_t i = 0; i < 24; i++) {
+            fake_micros += 27778;
+            clock.clockMe();
+        }
+        TEST_ASSERT_FLOAT_WITHIN(0.01f, 90.0f, clock.getTempo());
+        // back to the internal tempo after a new start with no pulses
+        clock.start();
+        TEST_ASSERT_EQUAL_FLOAT(clock.tempo, clock.getTempo());
+    }
+}
+
+static void test_interval_buffer_smooths_tempo_and_checks_its_size()
+{
+    umodular::clock::uClockClass clock;
+    clock.setClockMode(umodular::clock::uClockClass::EXTERNAL_CLOCK);
+    clock.init();
+    clock.setExtIntervalBuffer(0);
+    TEST_ASSERT_NULL(clock.ext_interval_buffer);
+    // it can be set after init(), and only once
+    clock.setExtIntervalBuffer(1000);
+    TEST_ASSERT_EQUAL_UINT32(254, clock.ext_interval_buffer_size);
+    clock.setExtIntervalBuffer(8);
+    TEST_ASSERT_EQUAL_UINT32(254, clock.ext_interval_buffer_size);
+    fake_micros = 1000;
+    clock.start();
+    clock.clockMe();
+    for (uint32_t i = 0; i < 24; i++) {
+        fake_micros += i % 2 ? 19833 : 21833;
+        clock.clockMe();
+    }
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 120.0f, clock.getTempo());
+}
+
+static void test_ppqn_change_keeps_position_on_long_runs()
+{
+    umodular::clock::uClockClass clock;
+    clock.init();
+    // days of playing, tick * resolution doesn't fit 32 bits
+    clock.tick = 96UL * 20000000UL + 25;
+    clock.setOutputPPQN(umodular::clock::uClockClass::PPQN_24);
+    TEST_ASSERT_EQUAL_UINT32(24UL * 20000000UL + 6, clock.tick);
+}
+
 static void test_midi_song_position_continues_from_the_given_step()
 {
     for (bool strict : {false, true}) {
@@ -865,7 +924,9 @@ static void test_position_reset_preserves_callback_and_step_alignment()
         clock.setInputPPQN(static_cast<Clock::PPQNResolution>(ppqn));
         clock.setOnSync(Clock::PPQN_24, record_sync_24);
         clock.setOnStep(record_step);
+        clock.setExtIntervalBuffer(1);
         clock.init();
+        clock.syncInternalClockToBeat(0);
         clock.setStrictExternalMode(true);
         clock.setClockMode(Clock::EXTERNAL_CLOCK);
         clock.start();
@@ -1062,6 +1123,9 @@ int main(int, char **)
     RUN_TEST(test_default_external_sync_plays_each_step_once_and_in_phase);
     RUN_TEST(test_default_external_sync_does_not_depend_on_display_buffer);
     RUN_TEST(test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_beat);
+    RUN_TEST(test_external_tempo_reads_without_an_interval_buffer);
+    RUN_TEST(test_interval_buffer_smooths_tempo_and_checks_its_size);
+    RUN_TEST(test_ppqn_change_keeps_position_on_long_runs);
     RUN_TEST(test_midi_song_position_continues_from_the_given_step);
     RUN_TEST(test_raising_output_ppqn_while_playing_keeps_steps_running);
     RUN_TEST(test_shuffle_template_is_accepted_before_init);
