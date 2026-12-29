@@ -656,7 +656,7 @@ Measured on an Arduino Nano, with Arduino IDE default options:
 
 | Feature | Used when you call | Flash | RAM | Heap |
 |---------|--------------------|-------|-----|------|
-| Internal and external clock, `setOnOutputPPQN()` | always | 4944 | 98 | - |
+| Internal and external clock, `setOnOutputPPQN()` | always | 4970 | 99 | - |
 | Step sequencer | `setOnStep()` | +1532 | +12 | 31 per track |
 | Shuffle | `setShuffle()` | +832 | +4 | - |
 | Sync outputs | `setOnSync()` | +1500 | +12 | 14 per output |
