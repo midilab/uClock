@@ -54,6 +54,8 @@ From the library root, with host `gcc` and `g++` available on `PATH`, run:
 pio test -e native
 ```
 
+See [test/README.md](test/README.md) for all the tests: how each board is tested, the emulator, the timing simulation and the results to expect.
+
 ## Core Concepts
 
 ### Clock Resolutions (PPQN)
@@ -281,7 +283,7 @@ void loop() {
 }
 ```
 
-**Available Sync Resolutions**: All possible Clock Resolutions (PPQN) where setOnSync(resolution) <= setOutputPPQN(resolution)
+**Available Sync Resolutions**: any Clock Resolution (PPQN) that divides `setOutputPPQN()` evenly. At 96 PPQN output that is all of them up to 96. At 960, all but 384. The ones that can't be played right are ignored, so call `setOutputPPQN()` before `setOnSync()`.
 
 ### Step Sequencer Extension
 
@@ -359,12 +361,14 @@ This is the fundamental principle behind groove templating in step sequencers. E
 
 ```cpp
 // Shuffle range calculation - in ticks
-min_shuffle = -(output_ppqn/4) - 1
+min_shuffle = -(output_ppqn/4) + 1
 max_shuffle = +(output_ppqn/4) - 1
 
 // Example with PPQN_96 (default)
 // Range: -23 to +23 ticks per step
 ```
+
+The values are stored in 8 bits, so above 480 PPQN they are also limited to -128 to +127. Values out of the range of your output resolution are played as the closest limit.
 
 **Template Size Configuration**: Adjust in `uClock.h` if needed:
 
@@ -385,7 +389,7 @@ MPC60 Groove implmentation example based on [Roger Linn Groove Magic Interview](
 void onStepCallback(uint32_t step, uint8_t track) {
     // get the length diff to apply to current shuffled step length
     // if the step is not shuffled, then shuffle_len == 0
-    int8_t shuffle_len = uClock.getShuffleLength(track);
+    int16_t shuffle_len = uClock.getShuffleLength(track);
     // sequencer procesing...
     // ...
     uint8_t step_len = getNoteLength(step, track);
@@ -425,13 +429,13 @@ void setup() {
     
     uClock.init();
     
-    // set a template for shuffle for specific tracks
-    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 0);
-    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 1);
-    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 2);
-    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 3);
+    // set a template for shuffle for specific tracks: template, size of the template, track
+    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 2, 0);
+    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 2, 1);
+    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 2, 2);
+    uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 2, 3);
     // if no multirack support set on setOnStep() then the suffle is global
-    //uClock.setShuffleTemplate(shuffle_templates[current_shuffle]);
+    //uClock.setShuffleTemplate(shuffle_templates[current_shuffle], 2);
     // enable/disable shuffle for specific tracks
     uClock.setShuffle(true, 0);
     uClock.setShuffle(true, 1);
@@ -458,20 +462,21 @@ void setShuffleSize(uint8_t size, uint8_t track = 0);
 void setShuffleData(uint8_t step, int8_t tick, uint8_t track = 0);
 
 // Set complete shuffle template
-void setShuffleTemplate(int8_t* shuff, uint8_t size, uint8_t track = 0);
+void setShuffleTemplate(const int8_t* shuff, uint8_t size, uint8_t track = 0);
 
-// Get shuffle offset for note length compensation
-int8_t getShuffleLength(uint8_t track = 0);
+// Get shuffle offset for note length compensation, 0 if shuffle is off
+int16_t getShuffleLength(uint8_t track = 0);
 
 // Get the shuffle offset of any step, in ticks
 int8_t getShuffleOffset(uint32_t step, uint8_t track = 0);
 ```
 
 **Shuffle Values**:
-- Range: `-(output_ppqn/4)-1` to `+(output_ppqn/4)-1` ticks
+- Range: `-(output_ppqn/4)+1` to `+(output_ppqn/4)-1` ticks
 - Negative values = play earlier
 - Positive values = delay
 - Zero = no shuffle (straight timing)
+- Steps never cross: one that should play before the step that comes before it, like the second one of `{12, -12}` at 96 PPQN, plays right after it
 
 ### External Sync and Phase Lock
 
@@ -532,7 +537,7 @@ How far a step can be from its right place, worst case in milliseconds:
 |----------------|-------|------------|--------|
 | Steady | 24 PPQN | 0.05 | 0.00 |
 | | 4 PPQN | 0.3 | 0.00 |
-| | 1 PPQN | 1.5 | 0.07 |
+| | 1 PPQN | 1.4 | 0.07 |
 | Tempo going up 50% along 32 beats | 24 PPQN | 0.3 | 0.00 |
 | | 4 PPQN | 8 | 0.00 |
 | | 1 PPQN | 88 | 8 |
@@ -541,9 +546,9 @@ How far a step can be from its right place, worst case in milliseconds:
 | | 1 PPQN | 221 | 139 |
 | 1 ms of jitter | 24 PPQN | 1.9 | 1.0 |
 | 3 ms of jitter | 24 PPQN | 5.5 | 3.0 |
-| 6 ms of jitter | 24 PPQN | 20 | 7 |
+| 6 ms of jitter | 24 PPQN | 18 | 7 |
 
-On a sudden jump below 24 PPQN no mode can know the new tempo before the next pulse. To be back at less than 5 ms from the right place, strict needs up to 1 beat at 4 PPQN and 2 beats at 1 PPQN, and non-strict up to 10 and 47 beats.
+On a sudden jump below 24 PPQN no mode can know the new tempo before the next pulse. To be back at less than 5 ms from the right place, strict needs up to 1 beat at 4 PPQN and 2 beats at 1 PPQN, and non-strict up to 10 and 58 beats.
 
 How uneven the distance between two ticks can be, worst case in milliseconds, with a 24 PPQN input. This is what you hear on shuffle, fast sync outputs and everything done on `setOnOutputPPQN()`:
 
@@ -552,7 +557,7 @@ How uneven the distance between two ticks can be, worst case in milliseconds, wi
 | Steady | 0.00 | 0.01 | 0.01 |
 | 1 ms of jitter | 0.3 | 2.6 | 1.0 |
 | 3 ms of jitter | 0.9 | 5.2 | 3.1 |
-| 6 ms of jitter | 1.8 | 10 | 6.1 |
+| 6 ms of jitter | 2.0 | 10 | 6.1 |
 
 Below 24 PPQN the buffer makes no difference on the ticks of strict mode.
 
@@ -560,9 +565,9 @@ Beats needed to have the steps less than 5 ms from their right place, after the 
 
 | Input | Non-strict | Non-strict, tempo set before | Strict | Strict, tempo set before |
 |-------|------------|------------------------------|--------|--------------------------|
-| 24 PPQN | 1 | less than 1 | right away | right away |
-| 4 PPQN | 12 | 2 | less than 1 | right away |
-| 1 PPQN | 70 | 8 | 2 | right away |
+| 24 PPQN | less than 1 | less than 1 | right away | right away |
+| 4 PPQN | 8 | 3 | less than 1 | right away |
+| 1 PPQN | 52 | 5 | 2 | right away |
 
 ##### When something goes wrong
 
@@ -580,24 +585,26 @@ Measured on an Arduino Nano, with a 24 PPQN clock at 120 bpm:
 
 | | Non-strict | Strict |
 |---|------------|--------|
-| Flash | - | +3106 bytes |
+| Flash | - | +3314 bytes |
 | RAM | - | +16 bytes |
-| CPU time used by uClock | 2.5% | 3.1% |
-| Longest time in a single interrupt | 0.25 ms | 0.34 ms |
+| CPU time used by uClock | 2.6% | 3.2% |
+| Longest time in a single interrupt | 0.30 ms | 0.34 ms |
 
 ##### Notes about strict mode
 
 - It is a new feature, optional, and still not tested by many people on real hardware. If you use it, please [tell us](https://github.com/midilab/uClock/issues) how it goes with your board and clock source.
-- The tick of each pulse is played inside `clockMe()`, so your callbacks can run from the place where you call it: your interrupt or your `loop()`. On ESP32 they always run on the uClock task. On non-strict mode this happens only with the first pulse.
+- The tick of each pulse is played inside `clockMe()`, so your callbacks can run from the place where you call it: your interrupt or your `loop()`. On ESP32 they always run on the uClock task. On non-strict mode this happens only with the first pulses, while it gets in sync.
 - `setPhaseLockQuartersCount()` has no effect, each pulse is already a phase lock.
 - Jitter of the external clock goes directly to your ticks. If your source is not stable, use `setExtIntervalBuffer()` or non-strict mode.
 - `isExternalClockStalled()` tells if uClock is waiting for the external clock.
 
 ##### How it was measured
 
-The timing numbers are from a simulation of the real uClock code against a perfect clock, not from real boards: 7452 runs with external clocks of 90, 120 and 174 bpm, different positions of the timer when the first pulse arrives, 16 different random sequences of jitter, and the two kinds of hardware timers uClock supports. Each number is the worst of all runs, with the tempo set before as on the example above. 1 ms of jitter means that each pulse arrives from 0 to 1 ms late, at random. Steps are 16th notes at 96 PPQN output.
+The timing numbers are from a simulation of the real uClock code against a perfect clock, not from real boards: 2352 runs with external clocks of 90, 120 and 174 bpm, different positions of the timer when the first pulse arrives, 16 different random sequences of jitter, and the two kinds of hardware timers uClock supports. Each number is the worst of all runs, with the tempo set before as on the example above. 1 ms of jitter means that each pulse arrives from 0 to 1 ms late, at random. Steps are 16th notes at 96 PPQN output.
 
 The Nano numbers are from the compiled firmware running on an ATmega328P emulator. On it, a step is out up to 0.35 ms after its pulse on strict mode, the time needed to process it.
+
+You can run both yourself, see [test/README.md](test/README.md).
 
 #### Pulses processed late: clockMeAt()
 
@@ -632,8 +639,8 @@ In a simulation with a 24 PPQN clock at 120 bpm, and pulses processed from 0 to 
 
 | | Worst step, non-strict | Worst step, strict | `getTempo()` |
 |---|------------------------|--------------------|--------------|
-| `clockMe()` | 6.3 ms | 4 ms | 101.7 to 147.2 |
-| `clockMeAt()` | 0.04 ms | 4 ms | 120.0 |
+| `clockMe()` | 7.3 ms | 4 ms | 100.7 to 148.5 |
+| `clockMeAt()` | 0.05 ms | 4 ms | 120.0 |
 
 On strict mode a step on a pulse can't be played before the pulse is processed, so only the tempo gets better.
 
@@ -681,6 +688,7 @@ void onTapButton() {
 }
 ```
 
+- The time can be a bit in the past, as the one you save on an interrupt. Up to one beat is fine.
 - The correction goes to the nearest beat and is spread along one whole beat, so there is no jump and no step is skipped or repeated.
 - Only the position changes, not the tempo. Use `setTempo()` for that.
 - It works only on internal mode with the clock running, otherwise it returns `false`.
@@ -725,7 +733,9 @@ void setInputPPQN(PPQNResolution resolution);
 PPQNResolution getOutputPPQN();
 ```
 
-**Important**: `inputPPQN` must be ≤ `outputPPQN`
+**Important**: `inputPPQN` and all the `setOnSync()` resolutions have to divide `outputPPQN` evenly. A change that breaks this is ignored, the last value stays. Use `getOutputPPQN()` to check it.
+
+Both can be changed while playing: tempo and position are kept.
 
 ### Timing Utilities
 
@@ -830,19 +840,26 @@ If you relied on specific tick values from `setClock96PPQNOutput()`, verify your
 Nothing was removed from the API, your v2.3 sketches should compile without changes. What you may notice:
 
 - **External sync is not ahead of the clock anymore.** v2.3.0 was playing around 13 ms early with a 24 PPQN clock at 120 bpm, and more with slower ones. If you added an offset to compensate for it, on your sketch or on your DAW, remove it.
+- **The default external sync waits for the first pulses.** Until it knows the tempo, 4 pulses, it doesn't play ahead of the external clock. After that it keeps playing alone if the clock is lost, as before.
 - **Strict external mode** is new and optional, see [which one to pick](#non-strict-or-strict-which-one-to-pick).
 - **Memory:** only the features you use are linked. The basic clock is smaller, but the step sequencer, shuffle and sync outputs take a bit more than on v2.3.0. See [Memory Usage](#memory-usage).
+- **Resolutions that can't be played right are ignored:** the input and sync ones have to divide the output one evenly. Before, 384 from 960 PPQN was accepted and played at 480.
+- `getShuffleLength()` returns `int16_t`, the old type was too small above 96 PPQN. It is 0 after turning shuffle off.
 - `STOPED` is now `STOPPED`, the old name still works.
 
 ## Examples
 
 Complete examples are available in the `examples/` directory:
 
-- **BasicClock**: Simple internal clock setup
-- **ExternalSync**: Slave to external clock
-- **MidiClockSync**: Full MIDI sync box implementation
-- **AcidStepSequencer**: TB-303 style sequencer engine
-- **MultiTrackSequencer**: Independent track sequencing with shuffle
+- **MidiClock**: MIDI clock box, for AVR boards
+- **GenericMasterOrExternalSync**: internal clock or external sync from a digital pin, for any board
+- **AcidStepSequencer**: TB-303 style step sequencer engine, with user interface
+- **AVRUartSlaveMidiClockMonitor**: follows a MIDI clock and shows the tempo on an OLED display
+- **LeonardoUsbSlaveMidiClockMonitor**: the same, with USB MIDI on Leonardo and Pro Micro
+- **TeensyUsbMasterMidiClock**, **TeensyUsbSlaveMidiClock**, **TeensyUsbSlaveMidiClockMonitor**: USB MIDI on Teensy
+- **ESP32UartMasterMidiClock**, **STM32UartMasterMidiClock**: serial MIDI clock
+- **RP2040UsbUartMasterClock**: USB and serial MIDI clock on Raspberry Pico
+- **XiaoUsbMasterMidiClock**: USB MIDI clock on Seeed Studio XIAO M0
 
 ## Technical Details
 
@@ -854,13 +871,13 @@ Measured on an Arduino Nano, with Arduino IDE default options:
 
 | Feature | Used when you call | Flash | RAM | Heap |
 |---------|--------------------|-------|-----|------|
-| Internal and external clock, `setOnOutputPPQN()` | always | 4944 | 99 | - |
-| Step sequencer | `setOnStep()` | +1596 | +12 | 31 per track |
-| Shuffle | `setShuffle()` | +832 | +4 | - |
-| Sync outputs | `setOnSync()` | +1518 | +12 | 14 per output |
-| Strict external mode | `setStrictExternalMode()` | +3106 | +16 | - |
-| Sync internal clock to a beat | `syncInternalClockToBeat()` | +1022 | +13 | - |
-| Smooth external tempo reading | `setExtIntervalBuffer()` | +1594 | +12 | 4 per interval + 2 |
+| Internal and external clock, `setOnOutputPPQN()` | always | 5100 | 99 | - |
+| Step sequencer | `setOnStep()` | +1666 | +12 | 29 per track |
+| Shuffle | `setShuffle()` | +614 | +4 | - |
+| Sync outputs | `setOnSync()` | +1560 | +12 | 14 per output |
+| Strict external mode | `setStrictExternalMode()` | +3314 | +16 | - |
+| Sync internal clock to a beat | `syncInternalClockToBeat()` | +1080 | +13 | - |
+| Smooth external tempo reading | `setExtIntervalBuffer()` | +1486 | +12 | 4 per interval + 2 |
 
 Around 600 bytes of flash and 10 bytes of RAM are the memory allocator, shared by step sequencer, sync outputs and interval buffer, so using them together takes less than the sum.
 
@@ -920,7 +937,25 @@ Any data that is accessed both inside uClock callbacks (which run in interrupt/t
 
 #### Safe Modification Using ATOMIC
 
+uClock doesn't export any macro for this, so copy this one to the top of your sketch. It works on all supported boards:
+
+```cpp
+#if defined(ARDUINO_ARCH_ESP32)
+  // callbacks run on a task, at the same time as loop() on boards with two cores
+  portMUX_TYPE sketch_lock = portMUX_INITIALIZER_UNLOCKED;
+  #define ATOMIC(...) { portENTER_CRITICAL(&sketch_lock); __VA_ARGS__; portEXIT_CRITICAL(&sketch_lock); }
+  #define ATOMIC_CALLBACK(...) ATOMIC(__VA_ARGS__)
+#else
+  // callbacks run on an interrupt: loop() can't stop them, but they can stop loop()
+  #define ATOMIC(...) { noInterrupts(); __VA_ARGS__; interrupts(); }
+  #define ATOMIC_CALLBACK(...) { __VA_ARGS__; }
+#endif
+```
+
+Use `ATOMIC()` on `loop()`, and `ATOMIC_CALLBACK()` inside the uClock callbacks. The second one makes a difference only on ESP32, where both sides need the lock.
+
 When modifying shared variables from your main code, always use the `ATOMIC()` macro:
+
 ```cpp
 void onStepCallback(uint32_t step) {
     // Read pattern state in interrupt context
@@ -965,13 +1000,15 @@ void loop() {
 #### When to Use ATOMIC
 
 **You MUST use ATOMIC when:**
-- Modifying variables at `loop()` that are readed inside uClock callbacks
+- Modifying variables at `loop()` that are read inside uClock callbacks
 - Updating multiple related variables that must change together atomically at `loop()`
 - Writing or Reading variables that are `volatile` (often used with interrupts/threads) at `loop()`
 
 **You DON'T need ATOMIC when:**
-- Coding inside any uClock callback
+- Coding inside any uClock callback, except on ESP32: use `ATOMIC_CALLBACK()` there for variables that have to change together, or that are modified on both sides
 - Using uClock's built-in methods like `setTempo()`, `start()`, `stop()` (all uClock public API are already protected)
+
+Set your callbacks (`setOnStep()`, `setOnSync()` and the others) before `start()`. On ESP32 `setOnSync()` is not safe while playing.
 
 #### Built-in Thread Safety
 
@@ -1009,7 +1046,9 @@ void loop() {
 volatile uint8_t stepCount = 0;
 
 void onStepCallback(uint32_t step) {
-    stepCount++;  // Modified in interrupt/thread context
+    ATOMIC_CALLBACK(
+        stepCount = stepCount + 1;  // Modified in interrupt/thread context
+    )
 }
 
 void loop() {
@@ -1028,27 +1067,18 @@ void loop() {
 }
 ```
 
-#### Advanced: Platform-Specific Implementation
+#### Keep It Short
 
-For AVR platforms, `ATOMIC()` is defined as:
-```cpp
-#define ATOMIC(X) noInterrupts(); X; interrupts();
-```
-
-For some ARM's and other platforms with multi-core architecture, uClock uses platform-appropriate atomic mechanisms. 
-
-From user perspective the ATOMIC() macro is transparent and safe to use when you need, independently from you micro-controller architecture.
-
-**Note:** Keep atomic sections as short as possible to minimize interrupt latency. Only include the actual shared variable access inside the `ATOMIC()` block:
+Keep atomic sections as short as possible to minimize interrupt latency. Only include the actual shared variable access inside the `ATOMIC()` block:
 ```cpp
 // Good - minimal atomic section
-ATOMIC(pattern = newPattern;)
-updateDisplay(pattern);  // Outside atomic section
+ATOMIC(mute = new_mute)
+updateDisplay(new_mute);  // Outside atomic section
 
 // Less ideal - unnecessary code in atomic section
 ATOMIC(
-    pattern = newPattern;
-    updateDisplay(pattern);  // This doesn't need to be atomic!
+    mute = new_mute;
+    updateDisplay(new_mute);  // This doesn't need to be atomic!
 )
 ```
 

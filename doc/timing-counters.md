@@ -23,10 +23,15 @@ This is the number of output timer ticks between calls to that sync callback.
 A PPQN-24 callback under a PPQN-96 output clock therefore has a `sync_ref` of
 4.
 
-These divisions assume that the requested resolutions divide evenly. The
-public PPQN enum currently supplies compatible values for the normal
-configurations, but changing PPQN while running also changes the meaning of
-all modulo phases.
+These divisions have to be exact, so `setInputPPQN()`, `setOnSync()` and
+`setOutputPPQN()` ignore a resolution that breaks one of them.
+
+Changing a resolution while running keeps the musical position and the tempo.
+`setOutputPPQN()` converts `tick` to the new resolution, rounded up so the next
+tick is never one that was already played, places the other counters from it and
+sets the timer for the new tick length. `setInputPPQN()` places the clock
+counters on the current `tick` and clears the interval history, which was
+measured at the old resolution.
 
 ## Clock counters and positions
 
@@ -76,8 +81,8 @@ it is reconstructed from `tick / sync_ref`.
 
 `TRACK_SLOT::mod_step_counter`
 
-The track's phase within a `mod_step_ref` window. Without shuffle, the step
-callback fires at phase zero. Every track is processed synchronously by the
+The track's phase within a `mod_step_ref` window, used by the debug trace. It
+doesn't decide when a step fires. Every track is processed synchronously by the
 same `stepSeqTick()` invocation, so all tracks should have equal modulo phase
 after the handler completes. A persistent difference is an invariant
 violation, not normal shuffle.
@@ -90,48 +95,48 @@ tracks can briefly show different logical step numbers around a boundary.
 Comparing only `step_counter` values is therefore not sufficient to diagnose
 drift.
 
-For a shuffle value `shff`, the target phase is:
+Each step has its own place on the tick count, moved by its shuffle value:
 
 ```text
-shff >= 0: target = shff
-shff < 0:  target = mod_step_ref + shff
+target = step_counter * mod_step_ref + shff
 ```
 
-At 96 PPQN, `mod_step_ref` is 24. A value of 6 fires at phase 6; a value of -6
-fires at phase 18. The latter represents a position six ticks before the end
-of the cyclic step window.
+The step fires on the first tick that reaches its target. At 96 PPQN,
+`mod_step_ref` is 24: step 2 fires at tick 48, at 54 with a shuffle value of 6
+and at 42 with -6. Without shuffle, `shff` is zero.
 
-`shuffle_shoot_ctrl`
-
-Controls which modulo cycle owns the pending logical step. After a step fires,
-a nonnegative next offset waits until phase zero before it is armed. A negative
-next offset is armed immediately because its target belongs before the next
-phase-zero boundary. Treating this as only a duplicate guard causes alternating
-`0, +N` templates to run at twice their intended rate.
-
-`previous_shff` and `skip_next_phase_zero` preserve the nominal period after a
-negative step. Because that step fires before its own boundary, a following
-nonnegative step must skip the first phase zero and use the subsequent cycle.
+The target depends only on the step number, not on when the last step fired.
+Turning shuffle on or off, or changing the position, can make one step late but
+never moves the ones after it. A step whose target is already in the past fires
+on the next tick, one step per tick, so steps are never lost or crossed.
 
 `current_shff` and `current_shff_valid`
 
 The shuffle offset latched for the pending logical step. Live template edits
-do not change a target after timing for that step has begun; they apply when a
-later step first becomes pending. This prevents moving an equality-based
-target behind `mod_step_counter` and losing the step for a full cycle.
+do not change the target of a step that is already waiting; they apply from the
+step after it. `getShuffleOffset()` limits the value to less than one step for
+each side, at the output resolution in use.
 
 `shuffle_length_ctrl`
 
-A derived adjustment based on the current and next shuffle values. Consumers
-use it to adjust note length; it does not determine the global clock phase.
+The next shuffle value minus the current one, zero when shuffle is off.
+Consumers use it to adjust note length; it does not determine the global clock
+phase.
 
 ## Startup and phase correction
 
 `start()` resets all positions. Internal mode enters `STARTED` immediately.
 External mode enters `STARTING`, plays the first tick on the first pulse and
-waits for the next ones in `SYNCING`. If it is more than one pulse off by then,
-counters are rebuilt from the pulse count. Pulse `n` starts tick
-`(n - 1) * mod_clock_ref`:
+goes to `SYNCING`. The tempo is still unknown there, so each group of
+`mod_clock_ref` ticks waits for its own pulse: uClock never plays ahead of the
+external clock and then has to repeat steps to go back.
+
+Continue after a pause, and changing to external mode while playing, use the
+same states without resetting positions. The first pulse opens the next group:
+`ext_clock_tick = int_clock_tick + 1`.
+
+If uClock is more than one pulse off, counters are rebuilt from the pulse count.
+Pulse `n` starts tick `(n - 1) * mod_clock_ref`:
 
 ```text
 tick = (ext_clock_tick - 1) * mod_clock_ref
@@ -140,9 +145,10 @@ mod_step_counter = tick % mod_step_ref
 step_counter = tick / mod_step_ref, rounded up (the next step to fire)
 ```
 
-Non-strict external phase correction performs the same reconstruction on the
-pulse that opens a configured quarter-note boundary. Between those, tempo is
-corrected once per input pulse group so the phase error converges to zero. Strict external mode does not use this
+Non-strict external phase correction performs this reconstruction on the pulse
+that opens a configured quarter-note boundary. Between those, tempo is corrected
+once per input pulse group so the phase error converges to zero. An error of one
+pulse is always corrected by tempo. Strict external mode does not use this
 startup or ongoing reconstruction.
 
 ### Strict external pulse ownership
@@ -205,9 +211,9 @@ the project adapter rather than uClock.
 ### Internal tap phase slew
 
 `syncInternalClockToBeat(observed_at_us)` treats a tap as a quarter-note phase
-observation while remaining in internal mode. It selects the nearest beat-grid
-phase error and distributes that correction over the next `output_ppqn` ticks.
-The correction is limited to half of each normal tick interval, so timer
+observation while remaining in internal mode. The observation can be older than
+the last tick. It selects the nearest beat-grid phase error and distributes that
+correction over the next `output_ppqn` ticks. The correction is limited to half of each normal tick interval, so timer
 intervals remain positive. Tick IDs, sync callback counters, track positions,
 shuffle state, and application time-signature offsets are never rewritten.
 
@@ -261,19 +267,3 @@ estimation.
 
 A `TRACE_STEP_PHASE_DIVERGED` event indicates a strong failure because shuffle
 should alter callback time, not the underlying per-track modulo phase.
-
-In the `pcb_studio` firmware build, use the serial console commands below:
-
-```text
-uclocktrace clear
-uclocktrace on
-uclocktrace status
-uclocktrace off
-```
-
-Output records begin with `UCLOCK,`. Enable output shortly before attempting a
-reproduction. The main loop drains at most eight records per pass. If the
-`dropped` field increases while the trace is rolling, old records were
-overwritten before the main loop could print them. While frozen, it counts new
-records rejected to preserve the captured failure. Use `uclocktrace status` to
-distinguish these cases.
