@@ -186,8 +186,7 @@ static void test_default_external_sync_plays_each_step_once_and_in_phase()
         start_external(clock, 1);
         play_pulses(clock, 24 * 12, interval);
         TEST_ASSERT_GREATER_OR_EQUAL_UINT32(47, fired_steps.size());
-        if (interval <= 20833)
-            assert_steps_in_order();
+        assert_steps_in_order();
         assert_steps_in_phase(24);
     }
 }
@@ -210,6 +209,114 @@ static void test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_
     play_pulses(clock, 24 * 4 + 1, 20833);
     play_until(clock, fake_micros + 2000000);
     assert_steps_in_order();
+}
+
+// the external clock is slower than the tempo uClock had before: it can't play ahead of the
+// pulses, going back to fix it plays the same steps again
+static void test_default_external_sync_never_repeats_a_step_at_start()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (float own_tempo : {60.0f, 126.0f, 174.0f, 300.0f}) {
+        for (uint32_t bpm : {40u, 60u, 70u, 90u, 126u, 200u}) {
+            for (uint32_t phase : {100u, 1500u, 3300u}) {
+                setUp();
+                Clock clock;
+                ext_step_times.clear();
+                ext_pulse_times.clear();
+                clock.setOnStep(record_ext_step);
+                clock.init();
+                clock.setTempo(own_tempo);
+                clock.setClockMode(Clock::EXTERNAL_CLOCK);
+                fake_micros = 1000;
+                clock.start();
+                ext_next_pulse_us = 50000;
+                ext_next_tick_us = ext_next_pulse_us + phase;
+                play_pulses(clock, 24 * 8, 60000000UL / bpm / 24);
+                TEST_ASSERT_GREATER_OR_EQUAL_UINT32(30, fired_steps.size());
+                assert_steps_in_order();
+                assert_steps_in_phase(16);
+            }
+        }
+    }
+}
+
+static void test_default_external_sync_does_not_repeat_a_step_when_the_clock_slows_down()
+{
+    for (uint32_t extra_pulses = 0; extra_pulses < 24; extra_pulses++) {
+        setUp();
+        umodular::clock::uClockClass clock;
+        start_external(clock, 1);
+        play_pulses(clock, 24 * 4 + extra_pulses, 20833);   // 120 bpm
+        play_pulses(clock, 24 * 8, 41667);                  // 60 bpm
+        assert_steps_in_order();
+        assert_steps_in_phase(40);
+    }
+}
+
+// one pulse lost: uClock stays one pulse ahead of the count, it has to get back by tempo
+static void test_default_external_sync_does_not_repeat_a_step_after_a_lost_pulse()
+{
+    for (uint32_t lost = 0; lost < 24; lost++) {
+        setUp();
+        umodular::clock::uClockClass clock;
+        start_external(clock, 1);
+        play_pulses(clock, 24 * 4 + lost, 20833);
+        ext_next_pulse_us += 20833;
+        play_pulses(clock, 24 * 8, 20833);
+        assert_steps_in_order();
+        TEST_ASSERT_UINT32_WITHIN(1, clock.ext_clock_tick, clock.int_clock_tick);
+    }
+}
+
+static void test_default_external_sync_first_ticks_wait_for_their_pulse()
+{
+    umodular::clock::uClockClass clock;
+    start_external(clock, 1);
+    // only one pulse, there is no tempo yet: its 4 ticks and nothing more
+    play_pulses(clock, 1, 41667);
+    play_until(clock, 90000);
+    TEST_ASSERT_EQUAL_UINT32(4, clock.tick);
+    // the tick held is played by its pulse, right away
+    fake_micros = 91667;
+    clock.clockMe();
+    TEST_ASSERT_EQUAL_UINT32(5, clock.tick);
+}
+
+static void test_default_external_continue_goes_on_from_the_same_step()
+{
+    umodular::clock::uClockClass clock;
+    start_external(clock, 1);
+    play_pulses(clock, 24 * 2 + 1, 20833);
+    clock.pause();
+    size_t played = fired_steps.size();
+    // the external clock never stops
+    play_pulses(clock, 24 * 5 + 7, 20833);
+    TEST_ASSERT_EQUAL_UINT32(played, fired_steps.size());
+    clock.pause();
+    play_pulses(clock, 24 * 4, 20833);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(played + 14, fired_steps.size());
+    assert_steps_in_order();
+}
+
+static void test_live_switch_to_external_goes_on_from_the_same_step()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (bool strict : {false, true}) {
+        setUp();
+        Clock clock;
+        if (strict)
+            clock.setStrictExternalMode(true);
+        clock.setOnStep(record_ext_step);
+        clock.init();
+        clock.start();
+        ext_next_tick_us = 5208;
+        play_until(clock, 2060000);
+        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+        ext_next_pulse_us = 2070000;
+        play_pulses(clock, 24 * 4, 20833);
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT32(30, fired_steps.size());
+        assert_steps_in_order();
+    }
 }
 
 static std::vector<uint32_t> output_tick_times;
@@ -1298,6 +1405,12 @@ int main(int, char **)
     RUN_TEST(test_default_external_sync_plays_each_step_once_and_in_phase);
     RUN_TEST(test_default_external_sync_does_not_depend_on_display_buffer);
     RUN_TEST(test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_beat);
+    RUN_TEST(test_default_external_sync_never_repeats_a_step_at_start);
+    RUN_TEST(test_default_external_sync_does_not_repeat_a_step_when_the_clock_slows_down);
+    RUN_TEST(test_default_external_sync_does_not_repeat_a_step_after_a_lost_pulse);
+    RUN_TEST(test_default_external_sync_first_ticks_wait_for_their_pulse);
+    RUN_TEST(test_default_external_continue_goes_on_from_the_same_step);
+    RUN_TEST(test_live_switch_to_external_goes_on_from_the_same_step);
     RUN_TEST(test_strict_mode_ticks_are_evenly_spaced);
     RUN_TEST(test_strict_mode_resumes_at_the_last_tempo_after_a_stop);
     RUN_TEST(test_strict_mode_follows_a_much_slower_clock);

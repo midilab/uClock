@@ -236,7 +236,21 @@ void uClockClass::handleInternalClock()
         // Tick Phase-lock
         // at the start of a pulse group 0 (just before its pulse) or -1 (just after) is in phase
         bool group_start = mod_clock_counter == 0 || mod_clock_counter >= mod_clock_ref;
-        if (group_start && (phase_error > 0 || phase_error < -1)) {
+
+        // tempo is still unknown: don't play ahead of the pulses, going back to fix it plays
+        // the same steps again. The next pulse plays this tick
+        if (clock_state == SYNCING && group_start && phase_error >= 0) {
+            tick_on_pulse = true;
+            --int_overflow_counter;
+            return;
+        }
+
+        // read before micros(), a pulse can arrive in between
+        uint32_t last_pulse_us = ext_clock_us;
+        uint32_t sync_interval = clock_diff(last_pulse_us, micros());
+
+        // one pulse ahead is for the tempo correction below, going back repeats steps
+        if (group_start && (phase_error > 1 || phase_error < -1)) {
 
             #ifdef UCLOCK_ENABLE_TRACE
                 if (!trace_phase_error_active) {
@@ -250,7 +264,7 @@ void uClockClass::handleInternalClock()
             // phase_lock_quarters of them): pulse n starts tick (n-1) * mod_clock_ref.
             // A pulse older than one interval means the clock went away, not that we drifted
             if (ext_clock_tick > 0 && ext_clock_tick != phase_locked_tick
-                && clock_diff(ext_clock_us, micros()) < last_accepted_external_interval
+                && sync_interval < last_accepted_external_interval
                 && ((ext_clock_tick - 1) * mod_clock_ref) % ((uint32_t)output_ppqn * phase_lock_quarters) == 0) {
                 #ifdef UCLOCK_ENABLE_TRACE
                     traceEvent(TRACE_PHASE_LOCK, UINT8_MAX, 0, 0, 0, -1,
@@ -269,13 +283,15 @@ void uClockClass::handleInternalClock()
         // once per input pulse group, before int_clock_tick advances
         if (last_accepted_external_interval > 0 && group_start) {
             uint32_t counter = last_accepted_external_interval;
-            uint32_t sync_interval = clock_diff(ext_clock_us, micros());
 
             // phase-multiplier interval
             if (int_clock_tick < ext_clock_tick) {
                 counter -= (sync_interval * PHASE_FACTOR) >> 8;
             } else if (counter > sync_interval) {
-                counter += ((counter - sync_interval) * PHASE_FACTOR) >> 8;
+                uint32_t ahead = counter - sync_interval;
+                if (int_clock_tick > ext_clock_tick)
+                    ahead += counter;
+                counter += (ahead * PHASE_FACTOR) >> 8;
             }
 
             float external_tempo = constrainBpm(freqToBpm(counter));
@@ -409,6 +425,8 @@ void uClockClass::handleExternalClock(uint32_t observed_at_us,
             clock_state = SYNCING;
             start_sync_counter = MINIMUM_SYNC_COUNTER;
             tick_on_pulse = true;
+            // go on from the current position: this pulse opens the next group
+            ext_clock_tick = int_clock_tick + 1;
             break;
         case SYNCING:
             if (--start_sync_counter == 0) {
