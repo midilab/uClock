@@ -366,6 +366,14 @@ class uClockClass {
         static uint16_t internal_phase_slew_ticks_remaining;
         static bool internal_phase_timer_adjusted;
 
+        // strict external mode timer alignment, static for the same reason
+        static uint32_t strict_interval_us; // between output ticks, measured from the last pulse
+        static uint32_t strict_timer_us;    // running on the timer now, 0 if strict mode didn't set it
+        static bool strict_on_pulse;        // the tick of the last pulse is waiting to be played
+        static bool strict_skipped;         // timer tick too close to the last pulse already ignored
+        static bool strict_aligned;         // timer already aligned to the last pulse
+        static bool strict_correcting;      // the interval on the timer is a corrected one
+
         // output and internal counters, ticks and references
         volatile uint32_t tick = 0;
         volatile uint32_t int_clock_tick = 0;
@@ -410,6 +418,8 @@ class uClockClass {
         void updateExternalTempo(uint32_t interval);
         void setExternalTempo(uint32_t interval);
         bool strictTick();
+        bool strictTickDue();
+        bool strictPulseWaiting();
         void strictPulse();
         void onSyncTick();
         void phaseSlewTick();

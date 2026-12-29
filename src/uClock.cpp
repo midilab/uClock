@@ -158,6 +158,12 @@ uint16_t uClockClass::internal_phase_slew_ticks_remaining = 0;
 bool uClockClass::internal_phase_timer_adjusted = false;
 uint32_t uClockClass::ext_clock_timestamp = 0;
 bool uClockClass::ext_clock_timestamp_valid = false;
+uint32_t uClockClass::strict_interval_us = 0;
+uint32_t uClockClass::strict_timer_us = 0;
+bool uClockClass::strict_on_pulse = false;
+bool uClockClass::strict_skipped = false;
+bool uClockClass::strict_aligned = false;
+bool uClockClass::strict_correcting = false;
 
 uClockClass::uClockClass()
 {
@@ -214,9 +220,10 @@ void uClockClass::handleInternalClock()
         return;
     }
 
-    if (strict_tick_hook && clock_mode == EXTERNAL_CLOCK && strict_external_mode
-        && !strict_tick_hook(*this)) {
+    if (strict_tick_hook && !strict_tick_hook(*this)) {
         --int_overflow_counter;
+        if (strictPulseWaiting())
+            handleInternalClock();
         return;
     }
 
@@ -322,6 +329,9 @@ void uClockClass::handleInternalClock()
 
     // for debug usage while developing any application under uClock
     --int_overflow_counter;
+
+    if (strict_tick_hook && strictPulseWaiting())
+        handleInternalClock();
 }
 
 void uClockClass::handleExternalClock()
@@ -483,11 +493,80 @@ void uClockClass::alignCounters(uint32_t output_tick)
     }
 }
 
-// one tick is due: is it covered by a pulse already received?
+// a pulse received while a tick was being processed can't play its own tick,
+// it is played as soon as the running one ends
+bool uClockClass::strictPulseWaiting()
+{
+    // changed by the interrupt of the external clock
+    return *(volatile bool *)&strict_on_pulse && int_overflow_counter == 0;
+}
+
+// strict mode owns the timer: each pulse plays its own tick, and the timer plays the
+// ones up to the next pulse. True if there is a tick to play now
 bool uClockClass::strictTick()
 {
-    if (external_ticks_remaining > 0)
+    if (clock_mode != EXTERNAL_CLOCK || !strict_external_mode) {
+        strict_on_pulse = false;
+        // back from strict mode, the timer follows the tempo again
+        if (strict_timer_us > 0) {
+            strict_timer_us = 0;
+            uClockSetTimerTempo(tempo);
+        }
         return true;
+    }
+
+    uint32_t interval = strict_interval_us;
+    bool due;
+    if (strict_on_pulse) {
+        strict_on_pulse = false;
+        strict_skipped = false;
+        strict_aligned = false;
+        due = external_ticks_remaining > 0;
+        // some timers only load a new interval at their next tick, don't lose a correction
+        if (strict_correcting)
+            return due;
+    } else {
+        due = strictTickDue();
+        // the first timer tick should be one interval after the pulse. If it is not, make
+        // only one interval shorter or longer, and the next ticks are evenly spaced
+        if (strict_correcting) {
+            strict_correcting = false;
+            strict_aligned = true;
+        } else if (due && !strict_aligned && external_ticks_remaining < mod_clock_ref) {
+            strict_aligned = true;
+            strict_correcting = true;
+            int32_t limit = interval / 2;
+            int32_t late = (int32_t)(getTickDueMicros() - ext_clock_us) - (int32_t)interval;
+            if (late > limit)
+                late = limit;
+            else if (late < -limit)
+                late = -limit;
+            interval -= late;
+        }
+    }
+
+    if (interval > 0 && interval != strict_timer_us) {
+        strict_timer_us = interval;
+        setTimer(interval);
+    }
+    return due;
+}
+
+// is the timer tick covered by a pulse already received?
+bool uClockClass::strictTickDue()
+{
+    if (external_ticks_remaining > 0) {
+        // this close to the pulse it is the tick already played by the pulse itself,
+        // unless there are ticks late from the previous pulse. Only one per pulse
+        int32_t from_pulse = getTickDueMicros() - ext_clock_us;
+        uint32_t interval = strict_interval_us;
+        if (!strict_skipped && external_ticks_remaining < mod_clock_ref &&
+            from_pulse > -(int32_t)interval && from_pulse < (int32_t)(interval / 2)) {
+            strict_skipped = true;
+            return false;
+        }
+        return true;
+    }
 
     if (
         !external_clock_stalled
@@ -530,6 +609,9 @@ void uClockClass::strictPulse()
 
     if (!discontinuity)
         updateExternalTempo(ext_interval);
+    // no interval measured yet
+    if (strict_interval_us == 0)
+        strict_interval_us = bpmToMicroSeconds(tempo);
 
     if (clock_state != STARTED)
         clock_state = STARTED;
@@ -538,7 +620,7 @@ void uClockClass::strictPulse()
     if (input_ppqn < PPQN_24 && mod_clock_ref > 0) {
         uint16_t phase = tick % mod_clock_ref;
         if (phase > 0) {
-            low_ppqn_target_ticks = phase <= mod_clock_ref / 2
+            low_ppqn_target_ticks = phase < mod_clock_ref / 2
                 ? mod_clock_ref - phase
                 : (mod_clock_ref * 2) - phase;
             #ifdef UCLOCK_ENABLE_TRACE
@@ -553,7 +635,7 @@ void uClockClass::strictPulse()
             ext_interval <= maximum_interval
             ? ext_interval
             : bpmToMicroSeconds(tempo) * mod_clock_ref;
-        setTimer(input_interval / low_ppqn_target_ticks);
+        strict_interval_us = input_interval / low_ppqn_target_ticks;
     }
 
     #ifdef UCLOCK_ENABLE_TRACE
@@ -574,6 +656,7 @@ void uClockClass::strictPulse()
             traceEvent(TRACE_EXTERNAL_CATCH_UP, UINT8_MAX, 0, 0, 0, -1,
                     pending_count);
     #endif
+    strict_on_pulse = true;
     tick_on_pulse = true;
 }
 
@@ -656,8 +739,10 @@ void uClockClass::setExternalTempo(uint32_t interval)
                     (int32_t)(external_tempo * 1000.0f));
         #endif
         tempo = external_tempo;
-        uClockSetTimerTempo(tempo);
     }
+    // the timer takes it at the next tick, see strictTick()
+    if (mod_clock_ref > 0)
+        strict_interval_us = interval / mod_clock_ref;
 }
 
 void uClockClass::start()
@@ -1094,6 +1179,8 @@ void uClockClass::setTempo(float bpm)
 
     ATOMIC(tempo = bpm)
 
+    if (strict_tick_hook)
+        strict_timer_us = 0;
     uClockSetTimerTempo(bpm);
 }
 
@@ -1275,6 +1362,13 @@ void uClockClass::resetCounters()
     tick_on_pulse = false;
     last_accepted_external_interval = 0;
     last_internal_tick_us = 0;
+    if (strict_tick_hook) {
+        strict_interval_us = 0;
+        strict_on_pulse = false;
+        strict_skipped = false;
+        strict_aligned = false;
+        strict_correcting = false;
+    }
     if (phase_slew_hook) {
         internal_phase_correction_us = 0;
         internal_phase_correction_remaining_us = 0;
