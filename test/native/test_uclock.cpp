@@ -275,6 +275,56 @@ static void test_strict_mode_ticks_are_evenly_spaced()
     }
 }
 
+static void test_strict_mode_resumes_at_the_last_tempo_after_a_stop()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (uint32_t ppqn : {1u, 2u, 4u, 8u, 12u, 24u, 48u}) {
+        setUp();
+        output_tick_times.clear();
+        Clock clock;
+        clock.setInputPPQN(static_cast<Clock::PPQNResolution>(ppqn));
+        clock.setOnOutputPPQN(record_output_tick_time);
+        clock.setStrictExternalMode(true);
+        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+        clock.init();
+        clock.start();
+        uint32_t next_pulse = 100000;
+        uint32_t next_tick = next_pulse + 2600;
+        // 100 bpm, 6250us between output ticks
+        play_strict_pulses(clock, next_tick, next_pulse, ppqn * 8, 600000 / ppqn, false);
+        next_pulse += 3000000;
+        uint32_t resumed_at = next_pulse;
+        play_strict_pulses(clock, next_tick, next_pulse, ppqn * 4 + 1, 600000 / ppqn, false);
+        // no pulse is lost, and the first one plays its ticks at the tempo it had before
+        TEST_ASSERT_EQUAL_UINT32(96 * 12 + 1, clock.tick);
+        TEST_ASSERT_EQUAL_UINT32(resumed_at, output_tick_times[96 * 8]);
+        for (size_t i = 96 * 8 + 1; i < output_tick_times.size(); i++)
+            TEST_ASSERT_UINT32_WITHIN(100, 6250, output_tick_times[i] - output_tick_times[i - 1]);
+        TEST_ASSERT_FLOAT_WITHIN(0.1f, 100.0f, clock.getTempo());
+    }
+}
+
+static void test_strict_mode_follows_a_much_slower_clock()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (uint32_t ppqn : {1u, 4u, 24u}) {
+        setUp();
+        Clock clock;
+        clock.setInputPPQN(static_cast<Clock::PPQNResolution>(ppqn));
+        clock.setStrictExternalMode(true);
+        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+        clock.init();
+        clock.start();
+        uint32_t next_pulse = 100000;
+        uint32_t next_tick = next_pulse + 1000;
+        play_strict_pulses(clock, next_tick, next_pulse, ppqn * 4, 300000 / ppqn, false);
+        TEST_ASSERT_FLOAT_WITHIN(0.1f, 200.0f, clock.getTempo());
+        // 5 times slower: not a stop
+        play_strict_pulses(clock, next_tick, next_pulse, ppqn * 4, 1500000 / ppqn, false);
+        TEST_ASSERT_FLOAT_WITHIN(0.1f, 40.0f, clock.getTempo());
+    }
+}
+
 static void pulse_while_busy(uint32_t tick)
 {
     record_output_tick_time(tick);
@@ -1249,6 +1299,8 @@ int main(int, char **)
     RUN_TEST(test_default_external_sync_does_not_depend_on_display_buffer);
     RUN_TEST(test_default_external_sync_does_not_retrigger_when_clock_stops_on_a_beat);
     RUN_TEST(test_strict_mode_ticks_are_evenly_spaced);
+    RUN_TEST(test_strict_mode_resumes_at_the_last_tempo_after_a_stop);
+    RUN_TEST(test_strict_mode_follows_a_much_slower_clock);
     RUN_TEST(test_strict_mode_plays_a_pulse_received_while_busy);
     RUN_TEST(test_leaving_strict_mode_gives_the_timer_back_to_the_tempo);
     RUN_TEST(test_external_tempo_reads_without_an_interval_buffer);

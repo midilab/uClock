@@ -584,8 +584,11 @@ bool uClockClass::strictTickDue()
 
 void uClockClass::strictPulse()
 {
-    bool discontinuity = last_accepted_external_interval > 0 &&
+    // one long interval is a clock that stopped and is back, it says nothing about the
+    // tempo. Two of them in a row are a slower tempo
+    bool discontinuity = last_accepted_external_interval > 0 && !external_gap &&
         ext_interval > getExternalClockStallTimeout();
+    external_gap = discontinuity;
     if (discontinuity) {
         for (uint8_t i = 0; i < ext_interval_buffer_size; i++)
             ext_interval_buffer[i] = 0;
@@ -631,7 +634,7 @@ void uClockClass::strictPulse()
 
         uint32_t minimum_interval = 60000000UL / input_ppqn / MAX_BPM;
         uint32_t maximum_interval = 60000000UL / input_ppqn / MIN_BPM;
-        uint32_t input_interval = ext_interval >= minimum_interval &&
+        uint32_t input_interval = !discontinuity && ext_interval >= minimum_interval &&
             ext_interval <= maximum_interval
             ? ext_interval
             : bpmToMicroSeconds(tempo) * mod_clock_ref;

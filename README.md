@@ -488,20 +488,112 @@ void setup() {
     // Smooth tempo reading for uClock.getTempo()
     // Buffer size: 1-254 (larger = smoother but slower lock time response)
     // The higher the value the longer it takes to sync getTempo() value to actual tempo
-    // PS: the tempo taken to bpm sync here it is for getTempo() value only
-    // it does not affect the main clock.
+    // PS: on non-strict mode it is for getTempo() value only, it does not affect the main clock.
+    // on strict mode, with inputs of 24 PPQN or more, it also makes the ticks between pulses more even
     uClock.setExtIntervalBuffer(64);
 }
 ```
 
-#### Strict external mode
+#### Non-Strict or Strict: which one to pick?
 
-By default uClock keeps running at the last known tempo when the external clock goes away. In strict mode each external pulse authorizes only its own output ticks: uClock can never get ahead of the external clock, waits when it stops and resumes from the same position when it comes back. Each pulse plays its own tick right away, and the ones up to the next pulse are evenly spaced. It is also the best choice for low rate clocks (1 to 8 PPQN).
+There are two ways to sync with an external clock:
+
+- **Non-strict** (default): uClock *follows* the external clock. It has its own clock running, always corrected to match the tempo and the phase of the external one. If the external clock goes away, it keeps playing.
+- **Strict** (optional): uClock *obeys* the external clock. Each pulse plays its own tick right away and allows only the ticks up to the next pulse. If the external clock stops, uClock waits for it, and goes on from the same position when it is back.
+
+| You need | Pick |
+|----------|------|
+| Modular/analog clocks, or any input below 24 PPQN | Strict |
+| Steps exactly on the pulses, even when the tempo changes a lot | Strict |
+| To stop when the clock stops, without a stop message | Strict |
+| To keep playing if the clock is lost, like a cable pulled out on stage | Non-strict |
+| Smooth shuffle, fast sync outputs or modulation from a clock with a lot of jitter | Non-strict |
+| The smallest sketch | Non-strict |
+| MIDI clock (24 PPQN) from a stable source | Both work well |
 
 ```cpp
-uClock.setClockMode(uClock.EXTERNAL_CLOCK);
+uClock.init();
+// set a tempo close to the external clock one, if you know it. This needs to be done
+// before setClockMode(), the tempo can't be changed on external mode
+uClock.setTempo(126);
 uClock.setStrictExternalMode(true); // default: false
+uClock.setClockMode(uClock.EXTERNAL_CLOCK);
 ```
+
+##### Timing
+
+How far a step can be from its right place, worst case in milliseconds:
+
+| External clock | Input | Non-strict | Strict |
+|----------------|-------|------------|--------|
+| Steady | 24 PPQN | 0.05 | 0.00 |
+| | 4 PPQN | 0.3 | 0.00 |
+| | 1 PPQN | 1.5 | 0.07 |
+| Tempo going up 50% along 32 beats | 24 PPQN | 0.3 | 0.00 |
+| | 4 PPQN | 8 | 0.00 |
+| | 1 PPQN | 88 | 8 |
+| Sudden tempo jump of 50% | 24 PPQN | 9 | 0.00 |
+| | 4 PPQN | 55 | 28 |
+| | 1 PPQN | 221 | 139 |
+| 1 ms of jitter | 24 PPQN | 1.9 | 1.0 |
+| 3 ms of jitter | 24 PPQN | 5.5 | 3.0 |
+| 6 ms of jitter | 24 PPQN | 20 | 7 |
+
+On a sudden jump below 24 PPQN no mode can know the new tempo before the next pulse. To be back at less than 5 ms from the right place, strict needs up to 1 beat at 4 PPQN and 2 beats at 1 PPQN, and non-strict up to 10 and 47 beats.
+
+How uneven the distance between two ticks can be, worst case in milliseconds, with a 24 PPQN input. This is what you hear on shuffle, fast sync outputs and everything done on `setOnOutputPPQN()`:
+
+| External clock | Non-strict | Strict | Strict with `setExtIntervalBuffer(24)` |
+|----------------|------------|--------|----------------------------------------|
+| Steady | 0.00 | 0.01 | 0.01 |
+| 1 ms of jitter | 0.3 | 2.6 | 1.0 |
+| 3 ms of jitter | 0.9 | 5.2 | 3.1 |
+| 6 ms of jitter | 1.8 | 10 | 6.1 |
+
+Below 24 PPQN the buffer makes no difference on the ticks of strict mode.
+
+Beats needed to have the steps less than 5 ms from their right place, after the first pulse:
+
+| Input | Non-strict | Non-strict, tempo set before | Strict | Strict, tempo set before |
+|-------|------------|------------------------------|--------|--------------------------|
+| 24 PPQN | 1 | less than 1 | right away | right away |
+| 4 PPQN | 12 | 2 | less than 1 | right away |
+| 1 PPQN | 70 | 8 | 2 | right away |
+
+##### When something goes wrong
+
+| External clock | Non-strict | Strict |
+|----------------|------------|--------|
+| Stops for 3 seconds and is back | Plays 13 to 34 steps alone, then jumps back to the position of the external clock | Waits, and goes on from the same step |
+| Never comes back | Plays forever at the last tempo | Silence |
+| Loses a pulse | One pulse late for each one lost | One pulse late for each one lost, with a gap in the ticks |
+
+If your external clock sends a stop message, as MIDI does, call `uClock.stop()` when you receive it on both modes.
+
+##### Cost
+
+Measured on an Arduino Nano, with a 24 PPQN clock at 120 bpm:
+
+| | Non-strict | Strict |
+|---|------------|--------|
+| Flash | - | +3106 bytes |
+| RAM | - | +16 bytes |
+| CPU time used by uClock | 2.5% | 3.1% |
+| Longest time in a single interrupt | 0.25 ms | 0.34 ms |
+
+##### Notes about strict mode
+
+- It is a new feature, optional, and still not tested by many people on real hardware. If you use it, please [tell us](https://github.com/midilab/uClock/issues) how it goes with your board and clock source.
+- The tick of each pulse is played inside `clockMe()`, so your callbacks can run from the place where you call it: your interrupt or your `loop()`. On ESP32 they always run on the uClock task. On non-strict mode this happens only with the first pulse.
+- `setPhaseLockQuartersCount()` has no effect, each pulse is already a phase lock.
+- Jitter of the external clock goes directly to your ticks. If your source is not stable, use `setExtIntervalBuffer()` or non-strict mode.
+- `isExternalClockStalled()` tells if uClock is waiting for the external clock.
+
+##### How it was measured
+
+The timing numbers are from a simulation of the real uClock code against a perfect clock, not from real boards: 7452 runs with external clocks of 90, 120 and 174 bpm, different positions of the timer when the first pulse arrives, 16 different random sequences of jitter, and the two kinds of hardware timers uClock supports. Each number is the worst of all runs, with the tempo set before as on the example above. 1 ms of jitter means that each pulse arrives from 0 to 1 ms late, at random. Steps are 16th notes at 96 PPQN output.
+
+The Nano numbers are from the compiled firmware running on an ATmega328P emulator. On it, a step is out up to 0.35 ms after its pulse on strict mode, the time needed to process it.
 
 #### Following MIDI Song Position Pointer
 
@@ -660,7 +752,7 @@ Measured on an Arduino Nano, with Arduino IDE default options:
 | Step sequencer | `setOnStep()` | +1596 | +12 | 31 per track |
 | Shuffle | `setShuffle()` | +832 | +4 | - |
 | Sync outputs | `setOnSync()` | +1518 | +12 | 14 per output |
-| Strict external mode | `setStrictExternalMode()` | +3056 | +16 | - |
+| Strict external mode | `setStrictExternalMode()` | +3106 | +16 | - |
 | Sync internal clock to a beat | `syncInternalClockToBeat()` | +1022 | +13 | - |
 | Smooth external tempo reading | `setExtIntervalBuffer()` | +1594 | +12 | 4 per interval + 2 |
 
