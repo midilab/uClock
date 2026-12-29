@@ -22,7 +22,12 @@
 #define MIDI_START 0xFA
 #define MIDI_STOP  0xFC
 
-HardwareSerial Serial1(PA10, PA9);
+// STM32 core 3.0.0 renamed HardwareSerial to Uart
+#if STM32_CORE_VERSION >= 0x03000000
+  Uart MidiSerial(PA10, PA9);
+#else
+  HardwareSerial MidiSerial(PA10, PA9);
+#endif
 
 uint8_t bpm_blink_timer = 1;
 void handle_bpm_led(uint32_t tick)
@@ -42,23 +47,23 @@ void handle_bpm_led(uint32_t tick)
 // Internal clock handlers
 void onSync24Callback(uint32_t tick) {
   // Send MIDI_CLOCK to external gear
-  Serial1.write(MIDI_CLOCK);
+  MidiSerial.write(MIDI_CLOCK);
   handle_bpm_led(tick);
 }
 
 void onClockStart() {
     // Send MIDI_START to external gear
-  Serial1.write(MIDI_START);
+  MidiSerial.write(MIDI_START);
 }
 
 void onClockStop() {
     // Send MIDI_STOP to external gear
-  Serial1.write(MIDI_STOP);
+  MidiSerial.write(MIDI_STOP);
 }
 
 void setup() {
-  // Initialize Serial1 communication at 31250 bits per second, the default MIDI Serial1 speed communication:
-  Serial1.begin(31250);
+  // Initialize MidiSerial communication at 31250 bits per second, the default MIDI speed communication:
+  MidiSerial.begin(31250);
 
   // An led to display BPM
   pinMode(LED_BUILTIN, OUTPUT);
