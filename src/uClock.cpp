@@ -173,12 +173,19 @@ void uClockClass::handleInternalClock()
     // tick phase lock and external tempo match for EXTERNAL_CLOCK mode
     if (clock_mode == EXTERNAL_CLOCK) {
         // Tick Phase-lock
-        if (labs(int_clock_tick - ext_clock_tick) > 1) {
+        // at the start of a pulse group 0 (just before its pulse) or -1 (just after) is in phase
+        bool group_start = mod_clock_counter == 0 || mod_clock_counter == mod_clock_ref;
+        int32_t phase_error = (int32_t)(int_clock_tick - ext_clock_tick);
+        if (group_start && (phase_error > 0 || phase_error < -1)) {
             // only update tick at a full quarter or phase_lock_quarters * a quarter
             // how many quarters to count until we phase-lock?
-            if ((ext_clock_tick * mod_clock_ref) % (output_ppqn*phase_lock_quarters) == 0) {
-                tick = ext_clock_tick * mod_clock_ref;
-                int_clock_tick = ext_clock_tick;
+            // once per pulse: pulse n starts tick (n-1) * mod_clock_ref
+            if (ext_clock_tick > 0 && ext_clock_tick != phase_locked_tick
+                && ((ext_clock_tick - 1) * mod_clock_ref) % ((uint32_t)output_ppqn*phase_lock_quarters) == 0) {
+                phase_locked_tick = ext_clock_tick;
+                tick = (ext_clock_tick - 1) * mod_clock_ref;
+                int_clock_tick = ext_clock_tick - 1;
+                mod_clock_counter = 0;
                 // update any counter reference to lock with int_clock_tick
                 for (uint8_t track=0; track < track_slots_size; track++) {
                     tracks[track].step_counter = tick/mod_step_ref;
@@ -195,12 +202,13 @@ void uClockClass::handleInternalClock()
         }
 
         // any external interval avaliable to start sync timer?
-        if (ext_interval > 0) {
+        // once per input pulse group, before int_clock_tick advances
+        if (ext_interval > 0 && group_start) {
             counter = ext_interval;
             sync_interval = clock_diff(ext_clock_us, micros());
 
             // phase-multiplier interval
-            if (int_clock_tick <= ext_clock_tick) {
+            if (int_clock_tick < ext_clock_tick) {
                 counter -= (sync_interval * PHASE_FACTOR) >> 8;
             } else {
                 if (counter > sync_interval) {
@@ -263,8 +271,17 @@ void uClockClass::handleExternalClock()
 
     // calculate and store ext_interval
     now_clock_us = micros();
-    if (ext_clock_us > 0)
-        ext_interval = clock_diff(ext_clock_us, now_clock_us);
+    if (ext_clock_us > 0) {
+        uint32_t interval = clock_diff(ext_clock_us, now_clock_us);
+        // one long gap is a clock dropout, not a new tempo: keep the last good
+        // interval unless the next pulse confirms it
+        if (ext_interval == 0 || ext_gap || interval <= ext_interval * 4) {
+            ext_interval = interval;
+            ext_gap = false;
+        } else {
+            ext_gap = true;
+        }
+    }
     ext_clock_us = now_clock_us;
 
     // external clock tick me!
@@ -619,6 +636,8 @@ void uClockClass::resetCounters()
     ext_clock_tick = 0;
     ext_clock_us = 0;
     ext_interval = 0;
+    ext_gap = false;
+    phase_locked_tick = 0;
     //ext_interval_idx = 0;
 
     // sync output counters
