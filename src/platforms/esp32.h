@@ -1,4 +1,12 @@
 #include <Arduino.h>
+#include <esp_arduino_version.h>
+
+// the timer API in this file (timerBegin in Hz, timerRead/timerWrite) is the one
+// of arduino-esp32 3.x
+#if ESP_ARDUINO_VERSION_MAJOR < 3
+    #error "uClock needs the arduino-esp32 core 3.x or newer. Please update your ESP32 boards package."
+#endif
+
 #include <freertos/task.h>
 #include <freertos/semphr.h>
 
