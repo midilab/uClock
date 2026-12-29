@@ -22,13 +22,16 @@ void uClockHandler();
 void initTimer(uint32_t us_interval)
 {
   _uclockTimer->setOverflow(us_interval, MICROSEC_FORMAT);
+  // load the first interval now, before the interrupt is attached
+  _uclockTimer->refresh();
   _uclockTimer->attachInterrupt(uClockHandler);
   _uclockTimer->resume();
 }
 
 void setTimer(uint32_t us_interval)
 {
+  // buffered by the timer: the running tick ends as it is, the next one takes the
+  // new interval. Don't refresh() here, it restarts the tick and fires an extra one
   _uclockTimer->setOverflow(us_interval, MICROSEC_FORMAT);
-  _uclockTimer->refresh();
 }
 
