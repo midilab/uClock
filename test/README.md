@@ -102,13 +102,41 @@ If your change makes them better or worse on purpose, update these tables and th
 
 ## Emulators
 
-They run what [arduino-cli](https://arduino.github.io/arduino-cli/latest/installation/) compiles. Install the core of the board you want to test, see [All the boards](#all-the-boards) for the addresses of the STM32 and ESP32 ones:
+They run what [arduino-cli](https://arduino.github.io/arduino-cli/latest/installation/) compiles. Install the core of the board you want to test too, see [All the boards](#all-the-boards) for the address of the STM32 one:
 
 ```sh
 arduino-cli core install arduino:avr
 arduino-cli core install STMicroelectronics:stm32
 arduino-cli core install esp32:esp32
 ```
+
+### Installing the emulators, per system
+
+The Setup sections below download the emulators themselves, and those commands work on any Linux. What changes per system is arduino-cli, the packages the builds need, and where to get Renode and the QEMU of the ESP32 test.
+
+#### Arch Linux
+
+```sh
+sudo pacman -S --needed base-devel libelf python platformio-core arduino-cli
+```
+
+- arduino-cli, PlatformIO (`platformio-core`), Python and libelf are in the official repositories. `base-devel` brings the compiler and `make`.
+- Renode: the [`renode-bin`](https://aur.archlinux.org/packages/renode-bin) package of the AUR has the 1.17.1 of the tests: `yay -S renode-bin`. The tarball of the Setup section below works the same, and so does the `renode-1.17.1-1-x86_64.pkg.tar.xz` of the [release page](https://github.com/renode/renode/releases/tag/v1.17.1), with `pacman -U`.
+- The ESP32 test needs the Espressif QEMU of its Setup section: the `qemu` of the system does not emulate the ESP32.
+- simavr is built from source with the patch of the [nano test](#nano-on-simavr); the `simavr` packages of the AUR don't have it.
+
+#### macOS
+
+- arduino-cli: `brew install arduino-cli`. For PlatformIO, the [venv of the native tests](#native-tests) is enough.
+- Renode: `brew install renode/tap/renode`, the tap of the Renode makers. Or the [`renode-1.17.1.osx-arm64-portable.dmg`](https://github.com/renode/renode/releases/tag/v1.17.1) of the release page, on Apple Silicon: their README tells the `alias renode=...` that the command line needs.
+- QEMU: the apple-darwin tarball of the Setup section below, `-aarch64-` on Apple Silicon and `-x86_64-` on Intel. They need macOS 15 or newer.
+- simavr builds as on Linux: the compiler and `make` come with the Command Line Tools (`xcode-select --install`), and `brew install libelf` the library it links to.
+- macOS has no `timeout` for the ESP32 test: `brew install coreutils` and use `gtimeout`, or close the emulator yourself.
+
+#### Windows
+
+- The commands of this page are written around the Linux tools (`timeout`, `/tmp`, the tarballs), and the emulators were tested on Linux. The easy way is the [Windows Subsystem for Linux](https://learn.microsoft.com/en-us/windows/wsl/install): after `wsl --install` every command here works inside it, with `sudo apt install build-essential libelf-dev python3` for the packages.
+- Native installers exist too: the [MSI of arduino-cli](https://arduino.github.io/arduino-cli/latest/installation/), the [`renode-1.17.1.setup.exe`](https://github.com/renode/renode/releases/tag/v1.17.1) of the Renode release page, and the mingw QEMU of the Espressif one. simavr has no Windows build, its test runs inside WSL.
 
 ### Nano on simavr
 
@@ -200,6 +228,8 @@ Internal clock, 200 tempo changes and a clock of 24 PPQN at 125 bpm on both mode
 ```sh
 curl -L https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20261109/qemu-xtensa-softmmu-esp_develop_9.2.2_20261109-x86_64-linux-gnu.tar.xz | tar xJ -C /tmp
 ```
+
+The same release page has it for macOS (`-aarch64-apple-darwin` on Apple Silicon, `-x86_64-apple-darwin` on Intel, macOS 15 or newer) and for Windows (`-x86_64-w64-mingw32`).
 
 #### Run
 
