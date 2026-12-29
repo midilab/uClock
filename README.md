@@ -101,6 +101,71 @@ pio ci --lib . --board uno \
     examples/AVRUartSlaveMidiClockMonitor
 ```
 
+### Arduino CLI
+
+The same from the terminal, with the tools of Arduino. If you don't have the `arduino-cli` command, [install it](https://arduino.github.io/arduino-cli/latest/installation/): your system may have it as a package (`brew install arduino-cli`, `pacman -S arduino-cli`), or use its install script:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR=~/bin sh
+```
+
+Create a project with uClock, here for an Arduino Uno:
+
+```sh
+mkdir my_clock && cd my_clock
+arduino-cli lib install uClock
+```
+
+Write your code on `my_clock.ino`, it is a normal Arduino sketch. Then compile it, and send it to the board. `arduino-cli board list` says the port of a connected one:
+
+```sh
+arduino-cli compile --fqbn arduino:avr:uno my_clock
+arduino-cli upload --fqbn arduino:avr:uno -p /dev/ttyACM0 my_clock
+```
+
+To use the version in development instead of the last release, remove the installed one and clone the repository into the libraries folder of your sketches (`~/Arduino/libraries` on Linux and macOS):
+
+```sh
+arduino-cli lib uninstall uClock
+git clone https://github.com/midilab/uClock.git ~/Arduino/libraries/uClock
+```
+
+You can also compile any of the examples, without creating a project:
+
+```sh
+git clone https://github.com/midilab/uClock.git && cd uClock
+arduino-cli compile --fqbn arduino:avr:uno --library . examples/MidiClock
+```
+
+The examples of the other boards need their core. The ESP32 one is in the index of Arduino already, the others are installed from the address of their maker, once:
+
+```sh
+arduino-cli config add board_manager.additional_urls \
+    https://www.pjrc.com/teensy/package_teensy_index.json \
+    https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json \
+    https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json \
+    https://files.seeedstudio.com/arduino/package_seeeduino_boards_index.json
+arduino-cli core update-index
+```
+
+| Board | Options |
+|-------|---------|
+| Arduino Uno | `--fqbn arduino:avr:uno examples/MidiClock` |
+| Teensy 4.1 | `--fqbn teensy:avr:teensy41:usb=serialmidi examples/TeensyUsbMasterMidiClock` |
+| ESP32-S3 | `--fqbn esp32:esp32:esp32s3 examples/ESP32UartMasterMidiClock` |
+| STM32 Black Pill | `--fqbn STMicroelectronics:stm32:GenF4:pnum=BLACKPILL_F411CE examples/STM32UartMasterMidiClock` |
+| Raspberry Pico | `--fqbn rp2040:rp2040:rpipico examples/GenericMasterOrExternalSync` |
+| Seeed XIAO M0 | `--fqbn Seeeduino:samd:seeed_XIAO_m0 examples/GenericMasterOrExternalSync` |
+
+Before the first compile of a board, install its core, for example `arduino-cli core install rp2040:rp2040`. On the Raspberry Pico that core is the [Arduino-Pico](https://github.com/earlephilhower/arduino-pico) one, the only one uClock works with, and no extra options are needed here.
+
+If the example needs more libraries, add them:
+
+```sh
+arduino-cli lib install "MIDI Library" "USB-MIDI"
+arduino-cli compile --fqbn arduino:avr:uno --library . examples/AVRUartSlaveMidiClockMonitor
+```
+
 ### Arduino IDE
 1. Open your Arduino IDE
 2. Select the Library Manager Tab on left side
