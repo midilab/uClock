@@ -1,0 +1,55 @@
+--- a/simavr/sim/avr_timer.c
++++ b/simavr/sim/avr_timer.c
+@@ -320,11 +320,16 @@
+ 	return next + p->tov_cycles;
+ }
+ 
++// TCNT1 of a stopped timer, the real hardware keeps it
++static uint16_t stopped_tcnt1;
++
+ static uint16_t
+ _avr_timer_get_current_tcnt(
+ 		avr_timer_t * p)
+ {
+ 	avr_t * avr = p->io.avr;
++	if (p->name == '1' && p->cs_div_value == 0)
++		return stopped_tcnt1;
+ 	if (!(p->ext_clock_flags & (AVR_TIMER_EXTCLK_FLAG_TN | AVR_TIMER_EXTCLK_FLAG_AS2)) ||
+ 			(p->ext_clock_flags & AVR_TIMER_EXTCLK_FLAG_VIRT)
+ 			) {
+@@ -389,6 +394,10 @@
+ 	avr_core_watch_write(avr, addr, v);
+ 	uint16_t tcnt = _timer_get_tcnt(p);
+ 
++	if (p->name == '1' && p->cs_div_value == 0) {
++		stopped_tcnt1 = tcnt;
++		return;
++	}
+ 	if (!p->tov_top)
+ 		return;
+ 
+@@ -671,6 +680,8 @@
+ 	if (new_cs != cs || new_mode != mode || new_as2 != as2) {
+ 	/* cs */
+ 		if (new_cs == 0) {
++			if (p->name == '1' && cs != 0)
++				stopped_tcnt1 = _avr_timer_get_current_tcnt(p);
+ 			p->cs_div_value = 0;		// reset prescaler
+ 			// cancel everything
+ 			avr_timer_cancel_all_cycle_timers(avr, p, 1);
+@@ -701,6 +712,15 @@
+ 		p->wgm_op_mode_size = (1 << p->mode.size) - 1;
+ 
+ 		avr_timer_reconfigure(p, 1);
++		// go on from where it was stopped
++		uint64_t elapsed = (uint64_t)stopped_tcnt1 * p->cs_div_value;
++		if (p->name == '1' && cs == 0 && elapsed > 0 && elapsed < p->tov_cycles) {
++			stopped_tcnt1 = 0;
++			avr_timer_cancel_all_cycle_timers(avr, p, 0);
++			avr_cycle_timer_register(avr, p->tov_cycles - elapsed, avr_timer_tov, p);
++			p->tov_base = 0;
++			avr_timer_tov(avr, avr->cycle - elapsed, p);
++		}
+ 	}
+ }
+ 
