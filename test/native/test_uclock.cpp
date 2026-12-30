@@ -1574,6 +1574,51 @@ static void test_trace_freezes_after_first_anomaly()
     TEST_ASSERT_EQUAL_UINT32(0, clock.getTraceDroppedCount());
 }
 
+static bool restart_every_bar = false;
+static uint32_t restarts = 0;
+static void restart_at_bar_sync_24(uint32_t tick)
+{
+    ++sync_24_count;
+    if (restart_every_bar && tick == 96) {
+        callback_clock->resetPosition();
+        ++restarts;
+    }
+}
+
+// Back to the start of the bar from the bar's own sync callback, as a sequencer's "restart on the
+// next bar" does: the clock has to keep to the external pulses. resetCounters() there drops the
+// rest of the pulse's ticks, so every later sync tick comes a pulse late.
+static void test_reset_position_from_a_sync_callback_stays_on_the_pulses()
+{
+    using Clock = umodular::clock::uClockClass;
+    uint32_t sync_ticks[2] = {0, 0};
+    for (bool restart : {false, true}) {
+        setUp();
+        restart_every_bar = restart;
+        restarts = 0;
+        Clock clock;
+        callback_clock = &clock;
+        clock.setOutputPPQN(Clock::PPQN_96);
+        clock.setInputPPQN(Clock::PPQN_24);
+        clock.setOnSync(Clock::PPQN_24, restart_at_bar_sync_24);
+        clock.setStrictExternalMode(true);
+        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+        clock.init();
+        clock.start();
+        uint32_t next_pulse = 100000;
+        uint32_t next_tick = next_pulse + 300;
+        // 8 bars at 100 bpm
+        play_strict_pulses(clock, next_tick, next_pulse, 24 * 4 * 8, 25000, false);
+        sync_ticks[restart] = sync_24_count;
+        if (restart) {
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT32(6, restarts);
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(96, clock.sync_callbacks[0].tick);
+        }
+    }
+    restart_every_bar = false;
+    TEST_ASSERT_EQUAL_UINT32(sync_ticks[0], sync_ticks[1]);
+}
+
 static void test_position_reset_preserves_callback_and_step_alignment()
 {
     using Clock = umodular::clock::uClockClass;
@@ -1822,6 +1867,7 @@ static void test_software_timer_due_time_of_ticks_played_by_a_pulse()
 int main(int, char **)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_reset_position_from_a_sync_callback_stays_on_the_pulses);
     RUN_TEST(test_position_reset_preserves_callback_and_step_alignment);
     RUN_TEST(test_position_reset_validates_references_and_tracks_fractional_phase);
     RUN_TEST(test_sync_callback_growth_preserves_existing_entries);

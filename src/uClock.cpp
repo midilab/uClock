@@ -1397,6 +1397,21 @@ void uClockClass::setPhaseLockQuartersCount(uint8_t count)
     ATOMIC(phase_lock_quarters = count)
 }
 
+void uClockClass::resetPosition()
+{
+    ATOMIC(
+        tick = 0;
+        // keep the internal tick's lead or lag on the external one (phase lock)
+        const uint32_t base = int_clock_tick < ext_clock_tick ? int_clock_tick : ext_clock_tick;
+        int_clock_tick -= base;
+        ext_clock_tick -= base;
+        for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++)
+            sync_callbacks[i].tick = 0;
+        for (uint8_t track = 0; step_seq_hook && track < track_slots_size; track++)
+            tracks[track].step_counter = 0;
+    )
+}
+
 bool uClockClass::resetCountersToPosition(uint32_t output_tick)
 {
     bool valid = true;
