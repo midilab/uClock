@@ -1574,6 +1574,201 @@ static void test_trace_freezes_after_first_anomaly()
     TEST_ASSERT_EQUAL_UINT32(0, clock.getTraceDroppedCount());
 }
 
+static bool restart_every_bar = false;
+static uint32_t restarts = 0;
+static void restart_at_bar_sync_24(uint32_t tick)
+{
+    ++sync_24_count;
+    if (restart_every_bar && tick == 96) {
+        callback_clock->resetPosition();
+        ++restarts;
+    }
+}
+
+// Back to the start of the bar from the bar's own sync callback, as a sequencer's "restart on the
+// next bar" does: the clock has to keep to the external pulses. resetCounters() there drops the
+// rest of the pulse's ticks, so every later sync tick comes a pulse late.
+static void test_reset_position_from_a_sync_callback_stays_on_the_pulses()
+{
+    using Clock = umodular::clock::uClockClass;
+    uint32_t sync_ticks[2] = {0, 0};
+    for (bool restart : {false, true}) {
+        setUp();
+        restart_every_bar = restart;
+        restarts = 0;
+        Clock clock;
+        callback_clock = &clock;
+        clock.setOutputPPQN(Clock::PPQN_96);
+        clock.setInputPPQN(Clock::PPQN_24);
+        clock.setOnSync(Clock::PPQN_24, restart_at_bar_sync_24);
+        clock.setStrictExternalMode(true);
+        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+        clock.init();
+        clock.start();
+        uint32_t next_pulse = 100000;
+        uint32_t next_tick = next_pulse + 300;
+        // 8 bars at 100 bpm
+        play_strict_pulses(clock, next_tick, next_pulse, 24 * 4 * 8, 25000, false);
+        sync_ticks[restart] = sync_24_count;
+        if (restart) {
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT32(6, restarts);
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(96, clock.sync_callbacks[0].tick);
+        }
+    }
+    restart_every_bar = false;
+    TEST_ASSERT_EQUAL_UINT32(sync_ticks[0], sync_ticks[1]);
+}
+
+// Where resetPosition() is called from. Everything a clock plays is recorded with its time and its
+// position since the start, so a clock that resets has to play the same as one that never does.
+enum PlayedBy { NOBODY, SYNC_24, SYNC_1, STEP_TRACK_0, STEP_TRACK_1, OUTPUT_TICK, OUTPUT_END };
+
+struct Played {
+    PlayedBy by;
+    uint32_t time_us;
+    uint32_t position;
+};
+
+static std::vector<Played> played;
+static PlayedBy reset_from = NOBODY;
+static uint32_t reset_ticks = 0; // gone by the resets until now
+
+static void record_played(PlayedBy by, uint32_t position)
+{
+    played.push_back({by, fake_micros, reset_ticks + position});
+    if (reset_from == by && callback_clock->tick == 384) {
+        callback_clock->resetPosition();
+        reset_ticks += 384;
+        ++restarts;
+    }
+}
+
+static void played_sync_24(uint32_t tick) { record_played(SYNC_24, tick * 4); }
+static void played_sync_1(uint32_t tick) { record_played(SYNC_1, tick * 96); }
+static void played_step(uint32_t step, uint8_t track) { record_played(track == 0 ? STEP_TRACK_0 : STEP_TRACK_1, step * 24); }
+static void played_output(uint32_t tick) { record_played(OUTPUT_TICK, tick); }
+static void played_output_end(uint32_t tick) { record_played(OUTPUT_END, tick); }
+
+static void setup_played(umodular::clock::uClockClass &clock, PlayedBy from)
+{
+    using Clock = umodular::clock::uClockClass;
+    setUp();
+    played.clear();
+    reset_from = from;
+    reset_ticks = 0;
+    restarts = 0;
+    callback_clock = &clock;
+    clock.setOnSync(Clock::PPQN_24, played_sync_24);
+    clock.setOnSync(Clock::PPQN_1, played_sync_1);
+    clock.setOnStep(played_step, 2);
+    clock.setOnOutputPPQN(played_output);
+    clock.setOnOutputPPQNEnd(played_output_end);
+}
+
+static void assert_played_the_same(const std::vector<Played> &expected)
+{
+    TEST_ASSERT_GREATER_THAN_UINT32(0, restarts);
+    TEST_ASSERT_EQUAL_UINT32(expected.size(), played.size());
+    for (size_t i = 0; i < played.size(); i++) {
+        TEST_ASSERT_EQUAL(expected[i].by, played[i].by);
+        TEST_ASSERT_EQUAL_UINT32(expected[i].time_us, played[i].time_us);
+        TEST_ASSERT_EQUAL_UINT32(expected[i].position, played[i].position);
+    }
+}
+
+// what was already played on the tick of the reset must not be played or counted again
+static void test_reset_position_works_from_every_callback()
+{
+    using Clock = umodular::clock::uClockClass;
+    static const int8_t early_first_step[] = {-6, 6};
+    for (bool shuffle : {false, true}) {
+        std::vector<Played> expected;
+        for (PlayedBy from : {NOBODY, SYNC_24, SYNC_1, STEP_TRACK_0, STEP_TRACK_1, OUTPUT_TICK, OUTPUT_END}) {
+            // the first step of the bar is played before it, there is no step to reset from
+            if (shuffle && (from == STEP_TRACK_0 || from == STEP_TRACK_1))
+                continue;
+            Clock clock;
+            setup_played(clock, from);
+            for (uint8_t track = 0; shuffle && track < 2; track++) {
+                clock.setShuffleTemplate(early_first_step, 2, track);
+                clock.setShuffle(true, track);
+            }
+            clock.init();
+            clock.start();
+            for (int i = 0; i < 1000; i++) {
+                fake_micros += 5208;
+                clock.handleInternalClock();
+            }
+            if (from == NOBODY)
+                expected = played;
+            else
+                assert_played_the_same(expected);
+        }
+    }
+}
+
+// after a tempo jump the phase lock works out the position from the pulses: it has to be the new one
+static void test_reset_position_keeps_the_external_sync()
+{
+    using Clock = umodular::clock::uClockClass;
+    for (bool strict : {false, true}) {
+        for (uint32_t ppqn : {1u, 4u, 24u}) {
+            for (uint32_t percent : {35u, 60u, 300u}) {
+                // going back more than the reset itself, there is no such position anymore
+                if (ppqn == 1 && percent == 300)
+                    continue;
+                for (uint32_t quarters : {5u, 7u, 8u, 9u, 10u, 11u}) {
+                    std::vector<Played> expected;
+                    for (PlayedBy from : {NOBODY, SYNC_24, OUTPUT_TICK}) {
+                        Clock clock;
+                        setup_played(clock, from);
+                        clock.setInputPPQN(static_cast<Clock::PPQNResolution>(ppqn));
+                        clock.setStrictExternalMode(strict);
+                        clock.init();
+                        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+                        clock.start();
+                        uint32_t next_pulse = 100000;
+                        uint32_t next_tick = next_pulse + 300;
+                        uint32_t interval = 500000 / ppqn;
+                        play_strict_pulses(clock, next_tick, next_pulse, quarters * ppqn, interval, false);
+                        play_strict_pulses(clock, next_tick, next_pulse, 24 * ppqn,
+                            interval * percent / 100, false);
+                        if (from == NOBODY)
+                            expected = played;
+                        else
+                            assert_played_the_same(expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void test_reset_position_on_internal_clock_is_kept_by_the_external_one()
+{
+    using Clock = umodular::clock::uClockClass;
+    std::vector<Played> expected;
+    for (PlayedBy from : {NOBODY, SYNC_24, OUTPUT_TICK}) {
+        Clock clock;
+        setup_played(clock, from);
+        clock.init();
+        clock.start();
+        for (int i = 0; i < 400; i++) {
+            fake_micros += 5208;
+            clock.handleInternalClock();
+        }
+        clock.setClockMode(Clock::EXTERNAL_CLOCK);
+        uint32_t next_pulse = fake_micros + 3000;
+        uint32_t next_tick = fake_micros + 5208;
+        play_strict_pulses(clock, next_tick, next_pulse, 24 * 4, 41666, false);
+        play_strict_pulses(clock, next_tick, next_pulse, 24 * 8, 10416, false);
+        if (from == NOBODY)
+            expected = played;
+        else
+            assert_played_the_same(expected);
+    }
+}
+
 static void test_position_reset_preserves_callback_and_step_alignment()
 {
     using Clock = umodular::clock::uClockClass;
@@ -1822,6 +2017,10 @@ static void test_software_timer_due_time_of_ticks_played_by_a_pulse()
 int main(int, char **)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_reset_position_from_a_sync_callback_stays_on_the_pulses);
+    RUN_TEST(test_reset_position_works_from_every_callback);
+    RUN_TEST(test_reset_position_keeps_the_external_sync);
+    RUN_TEST(test_reset_position_on_internal_clock_is_kept_by_the_external_one);
     RUN_TEST(test_position_reset_preserves_callback_and_step_alignment);
     RUN_TEST(test_position_reset_validates_references_and_tracks_fractional_phase);
     RUN_TEST(test_sync_callback_growth_preserves_existing_entries);

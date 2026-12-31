@@ -345,6 +345,29 @@ The existing no-argument `resetCounters()` still resets to zero. This API does
 not define song/phrase length or alter application notes, patterns or seeds;
 the application must release any held notes as appropriate before repositioning.
 
+### Restarting While Playing
+
+With `resetPosition()` the position goes back to 0 and the clock keeps playing, with no gap and in sync with the external clock. Use it to restart a pattern at the next bar, or for a reset input on a modular setup:
+
+```cpp
+volatile bool restart = false;
+
+// uClock.setOnSync(uClock.PPQN_1, onBeat);
+void onBeat(uint32_t tick) {
+    // first beat of the bar, on 4/4
+    if (restart && tick % 4 == 0) {
+        restart = false;
+        uClock.resetPosition();
+    }
+}
+```
+
+- It can be called from any of the tick callbacks: the tick that is playing becomes tick 0, and what was already played on it is not played again. Outside of them, the next tick is the one that becomes tick 0.
+- On each tick the callbacks are called in this order: `setOnSync()`, `setOnStep()`, `setOnOutputPPQN()` and `setOnOutputPPQNEnd()`. The ones after yours already get the new position, so from `setOnSync()`, as above, that same tick plays step 0. From the last two, the step of that tick was already played with its old number, and the next one is step 1.
+- Call it on a beat. The sync outputs and the external pulses keep their places in time, so in the middle of a beat they would not match the new position.
+- `resetCounters()` is not for this: it also forgets the external clock, and called while playing it leaves the sync outputs out of place.
+- `UCLOCK_HAS_RESET_POSITION` is defined if the version of uClock has it.
+
 ### RP2040 Timer Updates
 
 The RP2040 adapter keeps one repeating alarm for the clock. Period changes update
