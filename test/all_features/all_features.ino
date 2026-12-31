@@ -52,6 +52,7 @@ void loop() {
   uClock.setOutputPPQN(uClock.PPQN_96);
   uClock.setInputPPQN(uClock.PPQN_4);
   uClock.resetCountersToPosition(96);
+  uClock.resetPosition();
   uClock.setClockMode(uClock.EXTERNAL_CLOCK);
   uClock.clockMe();
   uClock.clockMeAt(micros());

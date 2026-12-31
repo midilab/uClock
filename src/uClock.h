@@ -282,8 +282,9 @@ class uClockClass {
         bool resetCountersToPosition(uint32_t output_tick);
         // Back to tick 0 while running, without disturbing the clock: unlike resetCounters(), the
         // ticks still owed for the current external pulse, the last pulse's time and the tempo
-        // history are kept, and so is where each counter is within its period. Called from a
-        // tick callback (eg to restart at a bar), that tick becomes tick 0.
+        // history are kept, and so is where each counter is within its period. Called from any
+        // tick callback (eg to restart at a bar), that tick becomes tick 0, and what was already
+        // played on it is not played again. Call it on a beat: the sync outputs keep their places.
         void resetPosition();
 
 #if !defined(UCLOCK_UNIT_TEST)

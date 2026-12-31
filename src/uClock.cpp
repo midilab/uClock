@@ -263,7 +263,7 @@ void uClockClass::handleInternalClock()
             // Lock once per pulse, on the pulse that opens a quarter (or
             // phase_lock_quarters of them): pulse n starts tick (n-1) * mod_clock_ref.
             // A pulse older than one interval means the clock went away, not that we drifted
-            if (ext_clock_tick > 0 && ext_clock_tick != phase_locked_tick
+            if ((int32_t)ext_clock_tick > 0 && ext_clock_tick != phase_locked_tick
                 && sync_interval < last_accepted_external_interval
                 && ((ext_clock_tick - 1) * mod_clock_ref) % ((uint32_t)output_ppqn * phase_lock_quarters) == 0) {
                 #ifdef UCLOCK_ENABLE_TRACE
@@ -283,13 +283,16 @@ void uClockClass::handleInternalClock()
         // once per input pulse group, before int_clock_tick advances
         if (last_accepted_external_interval > 0 && group_start) {
             uint32_t counter = last_accepted_external_interval;
+            // again, the lock may have moved it. Signed: the external tick is below 0 if it was
+            // still before the position that resetPosition() made 0
+            phase_error = (int32_t)(int_clock_tick - ext_clock_tick);
 
             // phase-multiplier interval
-            if (int_clock_tick < ext_clock_tick) {
+            if (phase_error < 0) {
                 counter -= (sync_interval * PHASE_FACTOR) >> 8;
             } else if (counter > sync_interval) {
                 uint32_t ahead = counter - sync_interval;
-                if (int_clock_tick > ext_clock_tick)
+                if (phase_error > 0)
                     ahead += counter;
                 counter += (ahead * PHASE_FACTOR) >> 8;
             }
@@ -1397,18 +1400,33 @@ void uClockClass::setPhaseLockQuartersCount(uint8_t count)
     ATOMIC(phase_lock_quarters = count)
 }
 
+static uint32_t move_back(uint32_t counter, uint32_t periods)
+{
+    return counter > periods ? counter - periods : 0;
+}
+
+// move the counters back by the current position instead of clearing them: the ones already
+// played on this tick are one ahead of the others, and have to stay one ahead
 void uClockClass::resetPosition()
 {
     ATOMIC(
-        tick = 0;
-        // keep the internal tick's lead or lag on the external one (phase lock)
-        const uint32_t base = int_clock_tick < ext_clock_tick ? int_clock_tick : ext_clock_tick;
-        int_clock_tick -= base;
-        ext_clock_tick -= base;
-        for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++)
-            sync_callbacks[i].tick = 0;
-        for (uint8_t track = 0; step_seq_hook && track < track_slots_size; track++)
-            tracks[track].step_counter = 0;
+        if (tick > 0) {
+            // all by the same amount, to keep the lead or lag of the internal tick (phase lock)
+            uint32_t pulses = (tick + mod_clock_ref - 1) / mod_clock_ref;
+            int_clock_tick -= pulses;
+            ext_clock_tick -= pulses;
+            phase_locked_tick -= pulses;
+            for (uint8_t i = 0; sync_hook && i < sync_callback_size; i++)
+                sync_callbacks[i].tick = move_back(sync_callbacks[i].tick,
+                    (tick + sync_callbacks[i].sync_ref - 1) / sync_callbacks[i].sync_ref);
+            uint32_t steps = (tick + mod_step_ref - 1) / mod_step_ref;
+            for (uint8_t track = 0; step_seq_hook && track < track_slots_size; track++) {
+                tracks[track].step_counter = move_back(tracks[track].step_counter, steps);
+                // it can be the offset of another step now
+                tracks[track].shuffle.current_shff_valid = false;
+            }
+            tick = 0;
+        }
     )
 }
 
