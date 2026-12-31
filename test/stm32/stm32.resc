@@ -1,0 +1,11 @@
+# Runs firmware.ino on Renode, see test/README.md
+# $elf: the compiled firmware, $output: file for the results
+mach create "stm32"
+machine LoadPlatformDescription $ORIGIN/stm32f103.repl
+# 10 us of precision between the cpu and the timers
+emulation SetGlobalQuantum "0.00001"
+sysbus LoadELF $elf
+sysbus.usart1 CreateFileBackend $output true
+cpu VectorTableOffset 0x8000000
+emulation RunFor "5"
+quit

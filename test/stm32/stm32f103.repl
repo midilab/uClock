@@ -1,0 +1,41 @@
+// STM32F103 of Renode, with what uClock and the Arduino core need. See test/README.md
+using "platforms/cpus/stm32f103.repl"
+
+// the real clock of the timers
+timer1:
+    frequency: 72000000
+
+timer2:
+    frequency: 72000000
+
+timer3:
+    frequency: 72000000
+
+timer4:
+    frequency: 72000000
+
+// reset and clock control: each clock is ready as soon as it is turned on
+rcc: Python.PythonPeripheral @ sysbus 0x40021000
+    size: 0x400
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0: 0x83}
+elif request.IsWrite:
+    regs[request.Offset] = request.Value
+else:
+    v = regs.get(request.Offset, 0)
+    if request.Offset == 0:
+        v = (v & 0x7DFDFFFD) | ((v & 0x01010001) << 1)
+    elif request.Offset == 4:
+        v = (v & 0xFFFFFFF3) | ((v & 3) << 2)
+    elif request.Offset == 0x20 or request.Offset == 0x24:
+        v = v | ((v & 1) << 1)
+    request.Value = v
+'''
+
+bitbandPeripherals: Miscellaneous.BitBanding @ sysbus <0x42000000, +0x2000000>
+    peripheralBase: 0x40000000
+
+flashController: Memory.ArrayMemory @ sysbus 0x40022000
+    size: 0x400

@@ -1,6 +1,7 @@
 #include <Arduino.h>
 
-#define ATOMIC(X) noInterrupts(); X; interrupts();
+// restores the previous state, so it can be nested or used inside an ISR
+#define ATOMIC(X) { uint8_t _uclock_sreg = SREG; cli(); X; SREG = _uclock_sreg; }
 
 // want a different avr clock support?
 // TODO: we should do this using macro guards for avrs different clocks freqeuncy setup at compile time
@@ -14,6 +15,9 @@ ISR(TIMER1_COMPA_vect)
 {
     uClockHandler();
 }
+
+// prescaler in use, as bit shift: 0, 3, 6, 8 and 10 for 1, 8, 64, 256 and 1024
+static uint8_t prescaler_shift = 0;
 
 void initTimer(uint32_t init_clock)
 {
@@ -29,6 +33,7 @@ void initTimer(uint32_t init_clock)
         TCCR1B |= (1 << WGM12);
         // Set CS12, CS11 and CS10 bits for 8 prescaler
         TCCR1B |= (0 << CS12) | (1 << CS11) | (0 << CS10);
+        prescaler_shift = 3;
         // enable timer compare interrupt
         TIMSK1 |= (1 << OCIE1A);
     )
@@ -36,35 +41,35 @@ void initTimer(uint32_t init_clock)
 
 void setTimer(uint32_t us_interval)
 {
-    float tick_hertz_interval = 1/((float)us_interval/1000000);
-
-    uint32_t ocr;
-    uint8_t tccr = 0;
-
     // 16bits avr timer setup
-    if ((ocr = AVR_CLOCK_FREQ / ( tick_hertz_interval * 1 )) < 65535) {
-        // Set CS12, CS11 and CS10 bits for 1 prescaler
-        tccr |= (0 << CS12) | (0 << CS11) | (1 << CS10);
-    } else if ((ocr = AVR_CLOCK_FREQ / ( tick_hertz_interval * 8 )) < 65535) {
-        // Set CS12, CS11 and CS10 bits for 8 prescaler
-        tccr |= (0 << CS12) | (1 << CS11) | (0 << CS10);
-    } else if ((ocr = AVR_CLOCK_FREQ / ( tick_hertz_interval * 64 )) < 65535) {
-        // Set CS12, CS11 and CS10 bits for 64 prescaler
-        tccr |= (0 << CS12) | (1 << CS11) | (1 << CS10);
-    } else if ((ocr = AVR_CLOCK_FREQ / ( tick_hertz_interval * 256 )) < 65535) {
-        // Set CS12, CS11 and CS10 bits for 256 prescaler
-        tccr |= (1 << CS12) | (0 << CS11) | (0 << CS10);
-    } else if ((ocr = AVR_CLOCK_FREQ / ( tick_hertz_interval * 1024 )) < 65535) {
-        // Set CS12, CS11 and CS10 bits for 1024 prescaler
-        tccr |= (1 << CS12) | (0 << CS11) | (1 << CS10);
-    } else {
+    // timer counts for this interval, with the smallest prescaler that fits
+    // CS12, CS11 and CS10 bits: 1 to 5 for 1, 8, 64, 256 and 1024 prescalers
+    uint32_t ocr = us_interval * (AVR_CLOCK_FREQ / 1000000UL);
+    uint8_t tccr = 1;
+    uint8_t shift = 0;
+
+    while (ocr >= 65535) {
         // tempo not achiavable
-        return;
+        if (tccr == 5)
+            return;
+        uint8_t step = tccr < 3 ? 3 : 2;
+        ocr >>= step;
+        shift += step;
+        ++tccr;
     }
 
     ATOMIC(
         TCCR1B = 0;
         OCR1A = ocr-1;
+        // the running tick keeps the time already elapsed, in counts of the new prescaler
+        uint32_t elapsed = ((uint32_t)TCNT1 << prescaler_shift) >> shift;
+        prescaler_shift = shift;
+        // a target already passed is missed, and the timer only gets back to it after
+        // counting up to 65535. The tick is late, so make it the next thing to happen
+        if (elapsed > ocr-2)
+            elapsed = ocr-2;
+        if (elapsed != TCNT1)
+            TCNT1 = elapsed;
         TCCR1B |= (1 << WGM12);
         TCCR1B |= tccr;
     )
