@@ -529,7 +529,7 @@ The values are stored in 8 bits, so above 480 PPQN they are also limited to -128
 
 Modify this value to support longer patterns (memory permitting) or reduce it to save memory if you only need simpler grooves.
 
-MPC60 Groove implmentation example based on [Roger Linn Groove Magic Interview](https://www.attackmagazine.com/features/interview/roger-linn-swing-groove-magic-mpc-timing/)
+MPC60 Groove implementation example based on [Roger Linn Groove Magic Interview](https://www.attackmagazine.com/features/interview/roger-linn-swing-groove-magic-mpc-timing/)
 
 ```cpp
 #include <uClock.h>
@@ -1069,11 +1069,11 @@ The recording freezes when a serious problem is found, to keep the events that c
 
 ### Concurrency Safety
 
-uClock operates at interruption or thread(when avaliable) level, wich means your microcontroller will be executing uClock callbacks processing detached from your main `loop()` code, that creates a concurrency programming context where you need to properly protect read and write access to any shared resource between uClock callback code and `loop()` code.
+uClock operates at interruption or thread(when available) level, wich means your microcontroller will be executing uClock callbacks processing detached from your main `loop()` code, that creates a concurrency programming context where you need to properly protect read and write access to any shared resource between uClock callback code and `loop()` code.
 
 All clock operations that involve shared variables or resources use atomic operations to ensure concurrency-safe access between interrupt/threads contexts and your main `loop()` code.
 
-* interruption/thread: Depending on micrcontroller platform we levarage a FreeRTOS implementation when multi core avaliable. In this scenario, a threaded context will be used for callbacks instead of interruption.
+* interruption/thread: Depending on micrcontroller platform we levarage a FreeRTOS implementation when multi core available. In this scenario, a threaded context will be used for callbacks instead of interruption.
 
 #### Understanding Shared Resources
 
